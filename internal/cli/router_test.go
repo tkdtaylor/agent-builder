@@ -680,4 +680,3 @@ func TestHandleCommandAcceptsMsgConfirmWhenClarifying(t *testing.T) {
 		// success
 	}
 }
-

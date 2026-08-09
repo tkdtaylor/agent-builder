@@ -29,11 +29,11 @@ func TestParseApproveDeny_Grammar(t *testing.T) {
 	}{
 		{"approve 77", true, false, true, 77},
 		{"deny 77", true, true, true, 77},
-		{"APPROVE 042", true, false, true, 42}, // case-insensitive verb, normalized ID
-		{"approve", true, false, false, 0},     // verb only, no ID → malformed
-		{"deny", true, true, false, 0},         // verb only, no ID → malformed
-		{"approve foo", true, false, false, 0}, // non-numeric arg → malformed
-		{"approve 77 please", true, false, false, 0}, // extra token → malformed
+		{"APPROVE 042", true, false, true, 42},          // case-insensitive verb, normalized ID
+		{"approve", true, false, false, 0},              // verb only, no ID → malformed
+		{"deny", true, true, false, 0},                  // verb only, no ID → malformed
+		{"approve foo", true, false, false, 0},          // non-numeric arg → malformed
+		{"approve 77 please", true, false, false, 0},    // extra token → malformed
 		{"approve of this plan", true, false, false, 0}, // prose starting with verb → malformed, NOT valid
 		{"status 77", false, false, false, 0},           // different verb → not the grammar
 		{"build me a thing", false, false, false, 0},    // not the grammar

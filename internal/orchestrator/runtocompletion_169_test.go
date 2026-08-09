@@ -59,10 +59,10 @@ func (p *countingPlanner) goalAt(i int) string {
 // failCountDispatch fails its first failUntil calls (with a fixed detail), then
 // succeeds. failUntil = -1 fails every call.
 type failCountDispatch struct {
-	mu       sync.Mutex
+	mu        sync.Mutex
 	failUntil int
-	detail   string
-	calls    int
+	detail    string
+	calls     int
 }
 
 func (d *failCountDispatch) fn(_ context.Context, _ orchestrator.SubGoal, _ runtime.Config) error {

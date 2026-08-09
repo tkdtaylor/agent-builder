@@ -565,21 +565,21 @@ func runBinaryExactEnv(t *testing.T, binary string, env map[string]string, args 
 
 func filteredBaseEnv() []string {
 	blocked := map[string]struct{}{
-		runtimewiring.EnvTaskRoot:         {},
-		runtimewiring.EnvWorktree:         {},
-		runtimewiring.EnvClaudeCLI:        {},
-		runtimewiring.EnvExecBoxLauncher:  {},
-		runtimewiring.EnvExecSandboxBin:   {},
-		runtimewiring.EnvSandboxRuntime:   {},
-		runtimewiring.EnvRunRecord:        {},
-		runtimewiring.EnvRunTimeout:       {},
-		runtimewiring.EnvMaxAttempts:      {},
-		runtimewiring.EnvPublishRemote:    {},
-		runtimewiring.EnvGitCLI:           {},
-		runtimewiring.EnvGitHubCLI:        {},
-		runtimewiring.EnvGitToken:         {},
-		runtimewiring.EnvGitHubToken:      {},
-		"ANTHROPIC_API_KEY":               {},
+		runtimewiring.EnvTaskRoot:        {},
+		runtimewiring.EnvWorktree:        {},
+		runtimewiring.EnvClaudeCLI:       {},
+		runtimewiring.EnvExecBoxLauncher: {},
+		runtimewiring.EnvExecSandboxBin:  {},
+		runtimewiring.EnvSandboxRuntime:  {},
+		runtimewiring.EnvRunRecord:       {},
+		runtimewiring.EnvRunTimeout:      {},
+		runtimewiring.EnvMaxAttempts:     {},
+		runtimewiring.EnvPublishRemote:   {},
+		runtimewiring.EnvGitCLI:          {},
+		runtimewiring.EnvGitHubCLI:       {},
+		runtimewiring.EnvGitToken:        {},
+		runtimewiring.EnvGitHubToken:     {},
+		"ANTHROPIC_API_KEY":              {},
 	}
 	filtered := []string{}
 	for _, entry := range os.Environ() {
@@ -631,13 +631,13 @@ func lastRunRecordLine(t *testing.T, path string) string {
 func TestConfigFromEnvRecipeNameDefault(t *testing.T) {
 	// TC-077-06: ConfigFromEnv defaults RecipeName to "coding-agent" when unset.
 	validEnv := map[string]string{
-		runtimewiring.EnvTaskRoot:       "/tmp/tasks",
-		runtimewiring.EnvWorktree:       "/tmp/work",
-		runtimewiring.EnvClaudeCLI:      "claude",
-		"ANTHROPIC_API_KEY":             "test-token",
-		runtimewiring.EnvRunTimeout:     "5m",
-		runtimewiring.EnvMaxAttempts:    "3",
-		runtimewiring.EnvPublishRemote:  "origin",
+		runtimewiring.EnvTaskRoot:      "/tmp/tasks",
+		runtimewiring.EnvWorktree:      "/tmp/work",
+		runtimewiring.EnvClaudeCLI:     "claude",
+		"ANTHROPIC_API_KEY":            "test-token",
+		runtimewiring.EnvRunTimeout:    "5m",
+		runtimewiring.EnvMaxAttempts:   "3",
+		runtimewiring.EnvPublishRemote: "origin",
 	}
 
 	getenv := func(key string) string {
@@ -656,14 +656,14 @@ func TestConfigFromEnvRecipeNameDefault(t *testing.T) {
 func TestConfigFromEnvRecipeNameExplicit(t *testing.T) {
 	// TC-077-06: ConfigFromEnv reads AGENT_BUILDER_RECIPE when set.
 	validEnv := map[string]string{
-		runtimewiring.EnvTaskRoot:       "/tmp/tasks",
-		runtimewiring.EnvWorktree:       "/tmp/work",
-		runtimewiring.EnvClaudeCLI:      "claude",
-		"ANTHROPIC_API_KEY":             "test-token",
-		runtimewiring.EnvRunTimeout:     "5m",
-		runtimewiring.EnvMaxAttempts:    "3",
-		runtimewiring.EnvPublishRemote:  "origin",
-		runtimewiring.EnvRecipeName:     "test-recipe",
+		runtimewiring.EnvTaskRoot:      "/tmp/tasks",
+		runtimewiring.EnvWorktree:      "/tmp/work",
+		runtimewiring.EnvClaudeCLI:     "claude",
+		"ANTHROPIC_API_KEY":            "test-token",
+		runtimewiring.EnvRunTimeout:    "5m",
+		runtimewiring.EnvMaxAttempts:   "3",
+		runtimewiring.EnvPublishRemote: "origin",
+		runtimewiring.EnvRecipeName:    "test-recipe",
 	}
 
 	getenv := func(key string) string {

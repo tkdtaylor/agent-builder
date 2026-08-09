@@ -261,6 +261,7 @@ func New(options ...Option) *Supervisor {
 //     unchanged; and
 //   - the wall-clock TIMEOUT arm calls cancelRun() explicitly, so a context-aware
 //     executor is terminated on a timeout too, not only on a caller cancel.
+//
 // Before task 156 the timeout arm cancelled nothing downstream: the timer firing
 // was unrelated to the threaded ctx, so a timed-out executor's subprocess ran to
 // completion and killAndJoin blocked on <-loopResult until the executor finished

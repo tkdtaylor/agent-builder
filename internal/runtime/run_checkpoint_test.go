@@ -20,11 +20,11 @@ import (
 // but none of the checkpoint vars set (checkpoint disabled by default).
 func baseCheckpointEnv(overrides map[string]string) func(string) string {
 	base := map[string]string{
-		"AGENT_BUILDER_TASK_ROOT":     "/tmp/tasks",
-		"AGENT_BUILDER_WORKTREE":      "/tmp/work",
-		"CLAUDE_CODE_OAUTH_TOKEN":     "oauth-token",
-		"AGENT_BUILDER_RUN_TIMEOUT":   "5m",
-		"AGENT_BUILDER_MAX_ATTEMPTS":  "2",
+		"AGENT_BUILDER_TASK_ROOT":      "/tmp/tasks",
+		"AGENT_BUILDER_WORKTREE":       "/tmp/work",
+		"CLAUDE_CODE_OAUTH_TOKEN":      "oauth-token",
+		"AGENT_BUILDER_RUN_TIMEOUT":    "5m",
+		"AGENT_BUILDER_MAX_ATTEMPTS":   "2",
 		"AGENT_BUILDER_PUBLISH_REMOTE": "origin",
 	}
 	for k, v := range overrides {

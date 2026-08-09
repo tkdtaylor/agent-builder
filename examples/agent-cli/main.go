@@ -12,8 +12,8 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"strings"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/tkdtaylor/agent-builder/internal/envelope"
@@ -448,14 +448,14 @@ func main() {
 
 // KeyMaterial holds the four keypairs generated for operator + orchestrator auth.
 type KeyMaterial struct {
-	OperatorEdPub   []byte // Ed25519 public key (32 bytes)
-	OperatorEdPriv  []byte // Ed25519 private key (64 bytes)
-	OperatorXPub    [32]byte
-	OperatorXPriv   [32]byte
-	OrchEdPub       []byte // Ed25519 public key (32 bytes)
-	OrchEdPriv      []byte // Ed25519 private key (64 bytes)
-	OrchXPub        [32]byte
-	OrchXPriv       [32]byte
+	OperatorEdPub  []byte // Ed25519 public key (32 bytes)
+	OperatorEdPriv []byte // Ed25519 private key (64 bytes)
+	OperatorXPub   [32]byte
+	OperatorXPriv  [32]byte
+	OrchEdPub      []byte // Ed25519 public key (32 bytes)
+	OrchEdPriv     []byte // Ed25519 private key (64 bytes)
+	OrchXPub       [32]byte
+	OrchXPriv      [32]byte
 }
 
 // GenerateKeys produces all four keypairs using envelope.GenerateKeyPair (X25519)

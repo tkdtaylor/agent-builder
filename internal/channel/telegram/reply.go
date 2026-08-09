@@ -25,8 +25,9 @@ import (
 //   - X25519 seal recipient: operator's X25519 public key        (opXPub)
 //
 // This is the exact mirror of the inbound adapter's key roles:
-//   inbound (operator → orchestrator): operator signs + seals; orchestrator opens.
-//   outbound (orchestrator → operator): orchestrator signs + seals; operator opens.
+//
+//	inbound (operator → orchestrator): operator signs + seals; orchestrator opens.
+//	outbound (orchestrator → operator): orchestrator signs + seals; operator opens.
 type ReplyAdapter struct {
 	botToken   string
 	baseURL    string

@@ -232,4 +232,3 @@ func (w *reporterStatusWriter) WriteStatus(taskID string, status tasksource.Writ
 		Changed: true,
 	}, nil
 }
-

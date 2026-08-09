@@ -873,5 +873,3 @@ func TestRequireApprovalDoesNotAffectPolicyDeny(t *testing.T) {
 		t.Errorf("expected no pending plan held for goal-1")
 	}
 }
-
-

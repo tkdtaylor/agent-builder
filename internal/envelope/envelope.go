@@ -5,9 +5,9 @@
 //
 // When processing inbound envelopes, the following order MUST be observed:
 //
-//	1. Verify(env, senderPub) — reject forged/tampered signatures before any decryption
-//	2. ReplayCache.Check(env.Nonce, env.TS) — reject stale/replayed messages
-//	3. Open(ciphertext, nonce, recipPriv, senderPub) — decrypt only after authenticity is proven
+//  1. Verify(env, senderPub) — reject forged/tampered signatures before any decryption
+//  2. ReplayCache.Check(env.Nonce, env.TS) — reject stale/replayed messages
+//  3. Open(ciphertext, nonce, recipPriv, senderPub) — decrypt only after authenticity is proven
 //
 // WHY THIS ORDER:
 // - Never decrypt unverified input: a forged ciphertext could exploit the AEAD implementation
@@ -41,11 +41,11 @@ import (
 // These are exported so that consumers can use errors.Is() to determine
 // the specific reason an envelope was rejected.
 var (
-	ErrUnknownKey           = errors.New("unknown_key")
-	ErrBadSignature         = errors.New("bad_signature")
-	ErrReplay               = errors.New("replay")
-	ErrStaleTimestamp       = errors.New("stale_timestamp")
-	ErrDecryptionFailed     = errors.New("decryption_failed")
+	ErrUnknownKey       = errors.New("unknown_key")
+	ErrBadSignature     = errors.New("bad_signature")
+	ErrReplay           = errors.New("replay")
+	ErrStaleTimestamp   = errors.New("stale_timestamp")
+	ErrDecryptionFailed = errors.New("decryption_failed")
 )
 
 // Envelope is the agent-mesh-compatible wire format for signed/encrypted messages.
@@ -55,10 +55,10 @@ var (
 type Envelope struct {
 	From    string `json:"from"`
 	To      string `json:"to"`
-	Nonce   string `json:"nonce"`    // 24-byte random value, hex-encoded
-	TS      string `json:"ts"`       // RFC3339 or Unix timestamp
-	Payload string `json:"payload"`  // hex-encoded ciphertext or plaintext
-	Sig     string `json:"sig"`      // hex-encoded Ed25519 signature
+	Nonce   string `json:"nonce"`   // 24-byte random value, hex-encoded
+	TS      string `json:"ts"`      // RFC3339 or Unix timestamp
+	Payload string `json:"payload"` // hex-encoded ciphertext or plaintext
+	Sig     string `json:"sig"`     // hex-encoded Ed25519 signature
 }
 
 // Sign computes an Ed25519 signature over the canonical signingBytes and populates

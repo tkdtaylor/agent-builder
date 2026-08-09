@@ -144,13 +144,13 @@ func TestTC117_04C_MissingTelegramVarFailsFast(t *testing.T) {
 	_, opXPubReply, _ := envelope.GenerateKeyPair()
 
 	allVars := map[string]string{
-		EnvInbound:            "telegram",
-		EnvTelegramBotToken:   "test-token",
-		EnvTelegramChatID:     "9999",
-		EnvTelegramSigningKey: hex.EncodeToString(opEdPriv.Public().(ed25519.PublicKey)),
-		EnvTelegramX25519Pub:  hex.EncodeToString(opXPriv[:]),
-		EnvTelegramOrchPriv:   hex.EncodeToString(orchXPriv[:]),
-		EnvTelegramOrchEdPriv: hex.EncodeToString(orchEdPriv),
+		EnvInbound:             "telegram",
+		EnvTelegramBotToken:    "test-token",
+		EnvTelegramChatID:      "9999",
+		EnvTelegramSigningKey:  hex.EncodeToString(opEdPriv.Public().(ed25519.PublicKey)),
+		EnvTelegramX25519Pub:   hex.EncodeToString(opXPriv[:]),
+		EnvTelegramOrchPriv:    hex.EncodeToString(orchXPriv[:]),
+		EnvTelegramOrchEdPriv:  hex.EncodeToString(orchEdPriv),
 		EnvTelegramOpX25519Pub: hex.EncodeToString(opXPubReply[:]),
 	}
 

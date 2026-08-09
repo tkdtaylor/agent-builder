@@ -309,10 +309,10 @@ type quotaState struct {
 }
 
 type entryState struct {
-	Usage      int          `json:"usage"`
-	Exhausted  bool         `json:"exhausted"`
-	ResetAt    time.Time    `json:"reset_at,omitempty"`
-	AvailStatus string      `json:"avail_status"`
+	Usage       int       `json:"usage"`
+	Exhausted   bool      `json:"exhausted"`
+	ResetAt     time.Time `json:"reset_at,omitempty"`
+	AvailStatus string    `json:"avail_status"`
 }
 
 // SaveState persists the current Usage and Availability for all entries to a

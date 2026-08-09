@@ -104,13 +104,13 @@ func TestDiskOAuthSourceGracefulAbsence(t *testing.T) {
 // TC-143-03: ChainedSecretSource precedence (env wins; disk only when env empty)
 func TestChainedSourcePrecedence(t *testing.T) {
 	tests := []struct {
-		name        string
-		envAuth     string
-		envOAuth    string
-		diskOAuth   string
-		wantAuth    string
-		wantOAuth   string
-		desc        string
+		name      string
+		envAuth   string
+		envOAuth  string
+		diskOAuth string
+		wantAuth  string
+		wantOAuth string
+		desc      string
 	}{
 		{
 			name:      "env OAuth + disk OAuth → env wins",

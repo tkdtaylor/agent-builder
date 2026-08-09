@@ -48,10 +48,10 @@ func (c *contextAwareChatter) Chat(ctx context.Context, req ollamaclient.ChatReq
 // ollamaEntry is a convenience helper for a valid ollama registry entry.
 func ollamaEntry() registry.RegistryEntry {
 	return registry.RegistryEntry{
-		ID:      "local-qwen",
-		Harness: registry.HarnessOllamaNative,
+		ID:       "local-qwen",
+		Harness:  registry.HarnessOllamaNative,
 		Endpoint: "http://localhost:11434",
-		ModelID: "qwen3:8b",
+		ModelID:  "qwen3:8b",
 	}
 }
 

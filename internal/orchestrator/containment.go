@@ -196,10 +196,10 @@ func CanonicalizeRepo(raw string) string {
 // regardless of the policy decision.
 //
 // The check is performed in three places:
-//   1. sub.Task.Repo — set by the planner from the inbound goal.Repo; this is the
-//      worker's EFFECTIVE target (what decides where the worker writes).
-//   2. sub.TargetRepo — optional override set by test or future dynamic routing.
-//   3. sub.Sink — optional override for result-sink target.
+//  1. sub.Task.Repo — set by the planner from the inbound goal.Repo; this is the
+//     worker's EFFECTIVE target (what decides where the worker writes).
+//  2. sub.TargetRepo — optional override set by test or future dynamic routing.
+//  3. sub.Sink — optional override for result-sink target.
 //
 // All three are canonicalized before comparison so the guard catches all forms of
 // the own-repo path (https://, git@, .git suffix, case variations, trailing slash).

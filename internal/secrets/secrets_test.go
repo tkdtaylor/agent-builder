@@ -67,11 +67,11 @@ func TestEnvSecretSourceCompiles(t *testing.T) {
 // TC-065-02: EnvSecretSource.ProviderToken reads ANTHROPIC_API_KEY and CLAUDE_CODE_OAUTH_TOKEN
 func TestEnvSecretSourceProviderToken(t *testing.T) {
 	tests := []struct {
-		name            string
-		apiKey          string
-		oauthToken      string
-		wantAuthToken   string
-		wantOAuthToken  string
+		name           string
+		apiKey         string
+		oauthToken     string
+		wantAuthToken  string
+		wantOAuthToken string
 	}{
 		{
 			name:           "API key only",

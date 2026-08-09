@@ -293,9 +293,11 @@ func TestNewClaudeCLIFromEnvReadsBothTokens(t *testing.T) {
 // ProviderToken returns empty strings — local entries have no cloud auth.
 type fakeLocalSecretSource struct{}
 
-func (f *fakeLocalSecretSource) ProviderToken() (string, string)              { return "", "" }
-func (f *fakeLocalSecretSource) PublisherTokens() (string, string)            { return "", "" }
-func (f *fakeLocalSecretSource) NamedProviderToken(_ string) (string, error)  { return "", secrets.ErrSecretNotFound }
+func (f *fakeLocalSecretSource) ProviderToken() (string, string)   { return "", "" }
+func (f *fakeLocalSecretSource) PublisherTokens() (string, string) { return "", "" }
+func (f *fakeLocalSecretSource) NamedProviderToken(_ string) (string, error) {
+	return "", secrets.ErrSecretNotFound
+}
 
 // Compile-time assertion: fakeLocalSecretSource satisfies secrets.SecretSource.
 var _ secrets.SecretSource = (*fakeLocalSecretSource)(nil)
@@ -307,8 +309,8 @@ func TestClaudeEnv_LocalMode_SetsBaseURLAndOmitsCloudAuth(t *testing.T) {
 	const proxyURL = "http://localhost:8080"
 	baseEnv := []string{
 		"PATH=/usr/bin",
-		ClaudeCLIAuthEnv + "=old-api-key",      // must be stripped
-		ClaudeCLIOAuthEnv + "=old-oauth",       // must be stripped
+		ClaudeCLIAuthEnv + "=old-api-key",         // must be stripped
+		ClaudeCLIOAuthEnv + "=old-oauth",          // must be stripped
 		ClaudeCLIAuthTokenEnv + "=old-auth-token", // must be stripped
 	}
 

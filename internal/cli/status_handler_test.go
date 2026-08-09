@@ -273,10 +273,10 @@ func TestTC114_03_EmptySubGoalsNoPanic(t *testing.T) {
 // query issued while a goal is held at a dispatch latch (state = Dispatching)
 // returns the Dispatching reply to the Reporter BEFORE the test releases the
 // latch. The ordering proof:
-//   1. goal-1 enters dispatch and is held (latch acquired; state = Dispatching).
-//   2. MsgStatus goal-1 is fed to the control loop.
-//   3. Status reply (with "dispatching") arrives in the Reporter spy.
-//   4. THEN (and only then) the latch is released.
+//  1. goal-1 enters dispatch and is held (latch acquired; state = Dispatching).
+//  2. MsgStatus goal-1 is fed to the control loop.
+//  3. Status reply (with "dispatching") arrives in the Reporter spy.
+//  4. THEN (and only then) the latch is released.
 //
 // If step 3 did not complete before step 4, the status path was blocking on
 // the goal actor — which is forbidden by REQ-114-01/ADR 054 §3.

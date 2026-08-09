@@ -391,9 +391,9 @@ func TestTranslationProxySeamConstant(t *testing.T) {
 // TC-091-04: IsUnlimited() returns true when Budget.Limit == 0
 func TestRegistryEntry_IsUnlimited(t *testing.T) {
 	tests := []struct {
-		name    string
-		entry   RegistryEntry
-		want    bool
+		name  string
+		entry RegistryEntry
+		want  bool
 	}{
 		{
 			name:  "zero budget (unlimited)",

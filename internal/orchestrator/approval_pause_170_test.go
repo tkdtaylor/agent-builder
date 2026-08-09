@@ -117,10 +117,10 @@ func TestTC170_04_RequestedAtSet(t *testing.T) {
 // of them) and records any sub-goal dispatched AFTER the pause was recorded (which
 // must be none, since the pause halts further not-yet-started dispatch).
 type pauseHaltDispatch struct {
-	mu             sync.Mutex
-	calls          int
-	afterPause     []string
-	reason         string
+	mu         sync.Mutex
+	calls      int
+	afterPause []string
+	reason     string
 }
 
 func (d *pauseHaltDispatch) fn(_ context.Context, sub orchestrator.SubGoal, cfg runtime.Config) error {

@@ -36,9 +36,9 @@ type OllamaNativeConfig struct {
 
 // OllamaNative implements supervisor.Executor for native Ollama inference.
 type OllamaNative struct {
-	chatter       Chatter
+	chatter        Chatter
 	toolDispatcher ToolDispatcher
-	cfg           OllamaNativeConfig
+	cfg            OllamaNativeConfig
 }
 
 // NewOllamaNative creates a new OllamaNative executor using ollamaclient.NewClient.

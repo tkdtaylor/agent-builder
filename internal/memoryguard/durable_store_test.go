@@ -13,11 +13,17 @@ import (
 	"github.com/tkdtaylor/agent-builder/internal/memoryguard"
 )
 
-func allowWrite(s *stubRunner)  { s.setResponse("validate_write", map[string]any{"allow": true, "stored_id": "sid"}) }
-func denyWrite(s *stubRunner)   { s.setResponse("validate_write", map[string]any{"allow": false}) }
-func allowRead(s *stubRunner)   { s.setResponse("validate_read", map[string]any{"allow": true, "content_redacted": ""}) }
-func denyRead(s *stubRunner)    { s.setResponse("validate_read", map[string]any{"allow": false}) }
-func allowDelete(s *stubRunner) { s.setResponse("verify_delete", map[string]any{"confirmed": true, "residue_detected": false}) }
+func allowWrite(s *stubRunner) {
+	s.setResponse("validate_write", map[string]any{"allow": true, "stored_id": "sid"})
+}
+func denyWrite(s *stubRunner) { s.setResponse("validate_write", map[string]any{"allow": false}) }
+func allowRead(s *stubRunner) {
+	s.setResponse("validate_read", map[string]any{"allow": true, "content_redacted": ""})
+}
+func denyRead(s *stubRunner) { s.setResponse("validate_read", map[string]any{"allow": false}) }
+func allowDelete(s *stubRunner) {
+	s.setResponse("verify_delete", map[string]any{"confirmed": true, "residue_detected": false})
+}
 func tamperDelete(s *stubRunner) {
 	s.setResponse("verify_delete", map[string]any{"confirmed": false, "residue_detected": true})
 }

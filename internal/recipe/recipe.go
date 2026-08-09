@@ -81,12 +81,12 @@ type ResultSinkFactory func(cfg SeamConfig) (supervisor.ResultSink, error)
 // The Name field is populated by SelectRecipe and carries the registered recipe
 // name (the registry key is the single source of truth).
 type Recipe struct {
-	Name                string
-	GoalSourceFactory   GoalSourceFactory
-	RoutingSpec         RoutingSpec
-	GateFactory         GateFactory
-	ResultSinkFactory   ResultSinkFactory
-	BlockWiring         map[string]interface{} // opaque config for block integration
+	Name              string
+	GoalSourceFactory GoalSourceFactory
+	RoutingSpec       RoutingSpec
+	GateFactory       GateFactory
+	ResultSinkFactory ResultSinkFactory
+	BlockWiring       map[string]interface{} // opaque config for block integration
 }
 
 // New constructs a Recipe from the provided seam factories. It validates that
@@ -109,11 +109,11 @@ func New(
 		panic("recipe.New: ResultSinkFactory is nil — a Recipe must have a ResultSink")
 	}
 	return Recipe{
-		GoalSourceFactory:   goalSourceFactory,
-		RoutingSpec:         routingSpec,
-		GateFactory:         gateFactory,
-		ResultSinkFactory:   resultSinkFactory,
-		BlockWiring:         blockWiring,
+		GoalSourceFactory: goalSourceFactory,
+		RoutingSpec:       routingSpec,
+		GateFactory:       gateFactory,
+		ResultSinkFactory: resultSinkFactory,
+		BlockWiring:       blockWiring,
 	}
 }
 

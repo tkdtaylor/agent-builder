@@ -14,13 +14,13 @@ import (
 )
 
 type spyClarifierSeams struct {
-	mu           sync.Mutex
-	resolveErr   error
-	invokeErr    error
-	resolveCalls int
+	mu            sync.Mutex
+	resolveErr    error
+	invokeErr     error
+	resolveCalls  int
 	invokePrompts []string
-	cannedText   string
-	entry        registry.RegistryEntry
+	cannedText    string
+	entry         registry.RegistryEntry
 }
 
 func (s *spyClarifierSeams) Resolve(_ context.Context, _ router.RoutingSpec) (registry.RegistryEntry, error) {

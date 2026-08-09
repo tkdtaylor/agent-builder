@@ -86,10 +86,10 @@ func testCodexEntry(secretRef string) registry.RegistryEntry {
 // allowing tests to assert the subprocess environment and arguments.
 // It also captures the real (name, args) passed to executor factories for argv assertion.
 type capturedCmd struct {
-	mu       sync.Mutex
-	cmd      *exec.Cmd
-	cmdName  string   // real command name (e.g. "agy")
-	cmdArgs  []string // real command args passed by executor
+	mu      sync.Mutex
+	cmd     *exec.Cmd
+	cmdName string   // real command name (e.g. "agy")
+	cmdArgs []string // real command args passed by executor
 }
 
 func (c *capturedCmd) set(cmd *exec.Cmd) {

@@ -49,7 +49,7 @@ func TestDaemonGracefulShutdown(t *testing.T) {
 
 	// Telegram key material (valid lengths; no messages arrive so they are only
 	// length-validated at assembly).
-	opEdPub, _, _ := ed25519.GenerateKey(rand.Reader)  // operator signing pub (32)
+	opEdPub, _, _ := ed25519.GenerateKey(rand.Reader)    // operator signing pub (32)
 	_, orchEdPriv, _ := ed25519.GenerateKey(rand.Reader) // orchestrator ed priv (64)
 	opXPub, _, err := envelope.GenerateKeyPair()
 	if err != nil {

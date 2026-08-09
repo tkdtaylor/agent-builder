@@ -2083,7 +2083,9 @@ func TestTC150_01_EmbeddedNewlines(t *testing.T) {
 	// Write real envelope to file
 	envJSON, _ := marshalJSON(emittedEnv)
 	envelopePath := filepath.Join(t.TempDir(), "reply.json")
-	if err := os.WriteFile(envelopePath, envJSON, 0644); err != nil { t.Fatalf("write envelope: %v", err) }
+	if err := os.WriteFile(envelopePath, envJSON, 0644); err != nil {
+		t.Fatalf("write envelope: %v", err)
+	}
 
 	// Decrypt with reply-open
 	stdout := &bytes.Buffer{}

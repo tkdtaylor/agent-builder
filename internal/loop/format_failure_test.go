@@ -37,7 +37,7 @@ func TestTaskPriorFailureFieldExists(t *testing.T) {
 // TC-107-02: loop.FormatFailure gate-fail output
 func TestFormatFailureGateFail(t *testing.T) {
 	outcome := Outcome{
-		Kind: OutcomeFail,
+		Kind:    OutcomeFail,
 		Failure: Failure{Reason: FailureGate},
 		Verdict: gate.Verdict{
 			OK: false,
@@ -124,7 +124,7 @@ func TestMaxFailureOutputBytesConstant(t *testing.T) {
 func TestFormatFailureTruncatesLongOutput(t *testing.T) {
 	longOutput := strings.Repeat("x", 3000)
 	outcome := Outcome{
-		Kind: OutcomeFail,
+		Kind:    OutcomeFail,
 		Failure: Failure{Reason: FailureGate},
 		Verdict: gate.Verdict{
 			OK: false,

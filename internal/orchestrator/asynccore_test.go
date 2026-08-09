@@ -97,8 +97,14 @@ func TestTC112_03_WorkerSemaphoreCapsLiveWorkers(t *testing.T) {
 
 		var wg sync.WaitGroup
 		wg.Add(2)
-		go func() { defer wg.Done(); _, _ = oA.Handle(context.Background(), supervisor.Task{ID: "goal-A", Spec: "A"}) }()
-		go func() { defer wg.Done(); _, _ = oB.Handle(context.Background(), supervisor.Task{ID: "goal-B", Spec: "B"}) }()
+		go func() {
+			defer wg.Done()
+			_, _ = oA.Handle(context.Background(), supervisor.Task{ID: "goal-A", Spec: "A"})
+		}()
+		go func() {
+			defer wg.Done()
+			_, _ = oB.Handle(context.Background(), supervisor.Task{ID: "goal-B", Spec: "B"})
+		}()
 
 		// Wait until exactly maxWorkers have entered (the cap is saturated), let the
 		// scheduler settle to confirm no (maxWorkers+1)th enters, then release in

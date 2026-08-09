@@ -1,3 +1,4 @@
+//go:build !short
 // +build !short
 
 package execsandbox
@@ -34,7 +35,7 @@ func TestExecSandboxLive(t *testing.T) {
 		// TC-062-08: bubblewrap with a 1-second timeout on a 5-second sleep.
 		// Expect: timeout status, non-zero exit, stdout shows START but not SHOULD_NOT_PRINT.
 		req := sandbox.Request{
-			Command: []string{"sh", "-c", "echo START; sleep 5; echo SHOULD_NOT_PRINT"},
+			Command:  []string{"sh", "-c", "echo START; sleep 5; echo SHOULD_NOT_PRINT"},
 			Worktree: "/tmp",
 			Tier:     "bubblewrap",
 			Limits: sandbox.Limits{
@@ -83,7 +84,7 @@ func TestExecSandboxLive(t *testing.T) {
 		// TC-062-08: gvisor with a simple echo command and generous timeout.
 		// Expect: clean status, exit 0, stdout contains HELLO_FROM_GVISOR.
 		req := sandbox.Request{
-			Command: []string{"echo", "HELLO_FROM_GVISOR"},
+			Command:  []string{"echo", "HELLO_FROM_GVISOR"},
 			Worktree: "/tmp",
 			Tier:     "gvisor",
 			Limits: sandbox.Limits{

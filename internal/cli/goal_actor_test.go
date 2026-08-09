@@ -85,7 +85,7 @@ func TestTC128_06_ClarifyingLingerLoop(t *testing.T) {
 		wg:        &wg,
 		shutdown:  shutdownChan,
 	}
-	
+
 	actorDone := make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
