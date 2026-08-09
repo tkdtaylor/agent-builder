@@ -26,6 +26,7 @@ plan, review the result) rather than by trust. Part of the
 - [How it works](#how-it-works)
 - [The building blocks](#the-building-blocks)
 - [Running it](#running-it)
+- [Running it offline](#running-it-offline)
 - [Develop locally](#develop-locally)
 - [Tech stack](#tech-stack)
 - [Sponsorship](#sponsorship)
@@ -44,8 +45,9 @@ export CLAUDE_CODE_OAUTH_TOKEN=...        # from `claude setup-token` (or ANTHRO
 go run ./cmd/agent-builder ask "summarize what this repo's verification gate checks"
 ```
 
-To hand it a *goal* it plans and executes — or run it unattended against a repo —
-see [Running it](#running-it).
+No connection? [Running it offline](#running-it-offline) swaps the credential for a local
+Ollama model. To hand it a *goal* it plans and executes, or run it unattended against a
+repo, see [Running it](#running-it).
 
 ## How it works
 
@@ -129,13 +131,125 @@ it, runs a Claude executor, passes it through the verification gate, and opens a
 success (escalates on fail). You review and merge, then run again for the next task.
 
 Both `orchestrate` and `run` need the operator prerequisites — rootless Podman + a runtime,
-the gate toolchain, `git`/`gh` authenticated, and a Claude credential — plus environment
+the gate toolchain, `git`/`gh` authenticated, and a brain credential (none needed for a
+local-only registry, see [Running it offline](#running-it-offline)) plus environment
 configuration. The **[operator guide](docs/operating.md)** walks through setup end to end;
 [configuration.md](docs/spec/configuration.md) is the exhaustive environment reference.
 
 Other subcommands: `agent-builder version`, `agent-builder verify <repo>` (run just the
 gate against a checkout), `agent-builder verify-checkpoint` (verify a signed audit
 checkpoint).
+
+## Running it offline
+
+agent-builder runs with no network at all, using a local Ollama model as the brain. This
+is the `local-ollama` registry entry on the `ollama-native` harness: direct HTTP to
+Ollama's `/api/chat`, no translation proxy, no cloud credential.
+
+### Prepare while you still have a connection
+
+```bash
+ollama pull qwen3:8b          # the model proven to emit parseable tool_calls
+go mod download               # warm the module cache
+go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
+go install github.com/google/osv-scanner/v2/cmd/osv-scanner@latest
+osv-scanner scan source --download-offline-databases --offline-vulnerabilities ./go.mod
+
+scripts/offline-prep.sh       # sets up and then verifies everything below
+```
+
+`scripts/offline-prep.sh` is the one command that matters. It starts a local GOPROXY served
+out of your Go module cache, writes a gitignored `.dep-scan.toml` pointing at it, and then
+checks every gate tool, model, and cache. It exits non-zero and names what to fix while you
+still have a connection. Re-run it after a reboot to restart the proxy, `--check` to verify
+without changing anything, `--stop` to shut the proxy down.
+
+Two scanners must also be on `PATH`, since a missing gate tool is a **failure**, not a skip:
+`code-scanner` (a stdlib-only Python script; install it as a wrapper that execs the real
+file, because it resolves its bundled offline semgrep rules relative to `__file__` and a
+symlink makes it fall back to the networked `--config auto`) and `semgrep` (install in its
+own venv rather than a shared conda base, which it will happily downgrade).
+
+Podman plus a runtime (`runc` or `runsc`) is needed only if you want containment; the local
+dev loop below does not use it.
+
+### Configure a local-only registry
+
+```bash
+export AGENT_BUILDER_REGISTRY_LOCAL_OLLAMA_ENABLED=true
+export AGENT_BUILDER_REGISTRY_LOCAL_OLLAMA_HARNESS=ollama-native
+export AGENT_BUILDER_REGISTRY_LOCAL_OLLAMA_ENDPOINT=http://localhost:11434
+export AGENT_BUILDER_REGISTRY_LOCAL_OLLAMA_MODEL=qwen3:8b
+export AGENT_BUILDER_REGISTRY_LOCAL_OLLAMA_CAPABILITY_TIER=1
+export AGENT_BUILDER_REGISTRY_LOCAL_OLLAMA_COST_WEIGHT=1
+```
+
+When every enabled entry is local, no `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` is
+required and the CLI starts without cloud credentials. Start the model server with `ollama
+serve`, then:
+
+```bash
+go run ./cmd/agent-builder ask --entry local-ollama "what does the verification gate check?"
+```
+
+`orchestrate` also works offline, but only with `AGENT_BUILDER_PLANNER=llm` **and** an
+Ollama-native entry. Cloud harnesses fail closed on single-shot planning
+(`ErrSingleShotUnsupported`), so a cloud-only registry halts decomposition rather than
+producing a degenerate plan.
+
+### The offline dev loop
+
+Both the fitness suite and the full seven-step verification gate run with no network:
+
+```bash
+GOFLAGS=-mod=mod GOPROXY=off make check                        # lint + test + 16 fitness checks
+GOFLAGS=-mod=mod GOPROXY=off go run ./cmd/agent-builder verify .   # the gate itself
+```
+
+### How the scanners reach green offline
+
+Two gate steps look like they need the internet. Neither does, once prepared.
+
+**`dep-scan`** resolves package metadata against `proxy.golang.org`. The trick is that Go's
+module cache download directory already uses the exact layout the GOPROXY protocol serves,
+so a static file server over it is a valid proxy. `offline-prep.sh` starts one on
+`127.0.0.1:18080` and points `.dep-scan.toml` at it. The checks that genuinely need a live
+registry (vulnerability lookup, sumdb, maintainer changes, provenance) are turned off there.
+
+**`code-scanner`** runs whichever of `osv-scanner`, `semgrep`, and `dep-scan` it finds on
+`PATH`, and fails closed only if none are available. Vulnerability coverage moves to
+osv-scanner's cached offline database, so disabling dep-scan's networked lookup does not
+leave you unscanned. Semgrep uses its pinned bundled ruleset, which never touches the
+registry.
+
+### What still does not work offline
+
+| Blocked | Why |
+|---|---|
+| `claude-oauth`, `antigravity` entries | Cloud brains; both need the network. |
+| `gh pr create`, `git push` to a remote | An unattended `run` still produces a branch and commit, then stops at publication. |
+| A dependency not already in your module cache | The local proxy can only serve what you fetched before you left. Run `go mod download` in any target repo first. |
+| The containerized `run` path | `containment/execution-box/egress.allowlist` is a default-deny list of external hostnames (`proxy.golang.org:443` and friends) with no loopback entry, so in-box `dep-scan` has no route to a proxy on the host. The host-side gate is verified offline; the in-box gate is not. |
+
+### Using the Claude CLI with a local model
+
+There is a path for this, and it is worth knowing why it is not the recommended one. The
+`local-qwen` entry points the Claude Code CLI at a LiteLLM translation proxy in front of
+Ollama, via `ANTHROPIC_BASE_URL` plus a placeholder `ANTHROPIC_AUTH_TOKEN` (the CLI
+validates `ANTHROPIC_API_KEY` as a real credential and rejects a placeholder; the auth-token
+variable is passed through to the endpoint). The plumbing is proven live: the CLI
+authenticates through the proxy and returns clean completions.
+
+As a coding executor it never reached branch-plus-gate. Routed through LiteLLM's
+`ollama_chat/` prefix, `qwen3:8b` does round-trip structured `tool_use`, but its agentic
+completion at 8B is marginal. `qwen2.5-coder:7b` emits bare JSON with no `<tool_call>`
+wrapper, so Ollama never parses tool calls at all, despite producing correct code.
+
+The native `ollama-native` harness (ADR 051) supersedes that path and did reach the goal:
+`qwen3:8b` produced a branch with all seven gate steps green, no Claude CLI and no LiteLLM
+in the loop. Prefer `local-ollama`. Setup detail for both is in
+[operating.md](docs/operating.md#driving-local-models-through-the-translation-proxy) and
+[configuration.md](docs/spec/configuration.md).
 
 ## Develop locally
 
