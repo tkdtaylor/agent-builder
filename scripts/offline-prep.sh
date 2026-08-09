@@ -38,13 +38,22 @@ bad()  { printf '  \033[31mFAIL\033[0m  %s\n' "$1"; FAILED=1; }
 FAILED=0
 
 stop_proxy() {
+  local stopped=0
   if [[ -f "$PIDFILE" ]] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
-    kill "$(cat "$PIDFILE")" && rm -f "$PIDFILE"
-    echo "stopped local GOPROXY on port ${GOPROXY_PORT}"
-  else
-    rm -f "$PIDFILE"
-    echo "no local GOPROXY running"
+    kill "$(cat "$PIDFILE")" 2>/dev/null && stopped=1
   fi
+  rm -f "$PIDFILE"
+  # Fall back to matching on the port: a proxy started by an older version of
+  # this script, or by hand, has no usable pidfile, and leaving it listening
+  # would silently shadow every later start.
+  if pkill -f "http.server ${GOPROXY_PORT}" 2>/dev/null; then stopped=1; fi
+  sleep 1
+  if proxy_up; then
+    echo "WARNING: something is still serving ${GOPROXY_URL}"
+    return 1
+  fi
+  (( stopped )) && echo "stopped local GOPROXY on port ${GOPROXY_PORT}" \
+                || echo "no local GOPROXY running"
 }
 
 proxy_up() {
@@ -60,8 +69,12 @@ start_proxy() {
     bad "module cache missing at ${MODCACHE_DOWNLOAD} — run 'go mod download' while online"
     return
   fi
-  ( cd "$MODCACHE_DOWNLOAD" && nohup python3 -m http.server "$GOPROXY_PORT" --bind 127.0.0.1 \
-      >"${REPO_ROOT}/.offline-goproxy.log" 2>&1 & echo $! >"$PIDFILE" )
+  # Started directly rather than inside a `( cd ... && ... & )` subshell: there
+  # $! is the subshell's pid, not the server's, so --stop killed the wrapper and
+  # left the listener running. --directory avoids needing the cd at all.
+  nohup python3 -m http.server "$GOPROXY_PORT" --bind 127.0.0.1 \
+    --directory "$MODCACHE_DOWNLOAD" >"${REPO_ROOT}/.offline-goproxy.log" 2>&1 &
+  echo $! >"$PIDFILE"
   sleep 1
   if proxy_up; then
     ok "local GOPROXY started on ${GOPROXY_URL} (pid $(cat "$PIDFILE"))"
