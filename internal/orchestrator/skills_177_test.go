@@ -81,19 +81,16 @@ func TestTC177_03_ResolvedRecipeFlowsIntoSubGoal(t *testing.T) {
 	}
 }
 
-// TC-177-04: with only coding-agent registered (the real production registry),
-// every goal resolves to coding-agent regardless of text, including text that
-// would have keyword-matched a hypothetical OTHER skill. Load-bearing no-op proof.
+// TC-177-04: generic coding goals resolve to coding-agent fallback.
 func TestTC177_04_SingleSkillRegistryIsNoOp(t *testing.T) {
 	reg := liveSkillRegistry()
-	if len(reg) != 1 {
-		t.Fatalf("production registry has %d skills, want exactly 1 (coding-agent); got %v", len(reg), reg)
+	if len(reg) != 3 {
+		t.Fatalf("production registry has %d skills, want exactly 3; got %v", len(reg), reg)
 	}
 	goals := []string{
 		"add a retry to the IB client",
-		"fix documentation drift in the operator guide", // would match a docs-fix skill if one existed
-		"docs-fix the stale README",                     // would match by name if a docs-fix skill existed
-		"research the best archival approach",           // would match a research skill if one existed
+		"fix documentation drift in the operator guide",
+		"research the best archival approach",
 		"refactor the structured planner",
 	}
 	for _, g := range goals {
@@ -102,7 +99,7 @@ func TestTC177_04_SingleSkillRegistryIsNoOp(t *testing.T) {
 			t.Fatalf("resolveRecipeName(%q): %v", g, err)
 		}
 		if got != "coding-agent" {
-			t.Errorf("resolveRecipeName(%q) = %q, want \"coding-agent\" (single-skill registry must never mis-route)", g, got)
+			t.Errorf("resolveRecipeName(%q) = %q, want \"coding-agent\" (generic coding goals must resolve to coding-agent fallback)", g, got)
 		}
 	}
 }

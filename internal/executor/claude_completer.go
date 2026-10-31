@@ -3,6 +3,7 @@ package executor
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,8 +13,11 @@ import (
 	"github.com/tkdtaylor/agent-builder/internal/secrets"
 )
 
+// ErrClaudeSecretNotFound indicates no Claude credentials (API key or OAuth token) were found.
+var ErrClaudeSecretNotFound = errors.New("executor: claude credentials not found")
+
 // claudeCompleter is the Claude-CLI single-shot Completer (ADR 059). It runs
-// `claude -p <prompt>` in an isolated temp HOME and returns stdout — the ClaudeCLI
+// `claude -p <prompt>` in an isolated temp HOME and returns stdout: the ClaudeCLI
 // executor without the worktree/branch/commit machinery. Auth mirrors
 // NewClaudeCLIFromEntry: cloud entries resolve ProviderToken(); local (translation-proxy)
 // entries set ANTHROPIC_BASE_URL + the LocalProxyAuthPlaceholder.
@@ -29,27 +33,35 @@ type claudeCompleter struct {
 // Compile-time assertion: claudeCompleter satisfies the Completer interface.
 var _ Completer = (*claudeCompleter)(nil)
 
-// newClaudeCompleter builds a claudeCompleter for a Claude-harness registry entry,
-// resolving cloud credentials through src (subscription/API-key) or, for local entries
-// (empty SecretRef), pointing at the entry's translation-proxy endpoint.
-func newClaudeCompleter(entry registry.RegistryEntry, src secrets.SecretSource) *claudeCompleter {
+// newClaudeCompleter builds a claudeCompleter for a Claude-harness registry entry.
+// For local translation-proxy entries (empty SecretRef and non-empty Endpoint), it
+// configures baseURL and uses placeholder auth without consulting the secret source.
+// For synthesized default entries (empty SecretRef and empty Endpoint) and cloud entries
+// (non-empty SecretRef), it resolves credentials through src.ProviderToken(), returning
+// ErrClaudeSecretNotFound if neither API key nor OAuth token is found.
+func newClaudeCompleter(entry registry.RegistryEntry, src secrets.SecretSource) (*claudeCompleter, error) {
 	c := &claudeCompleter{
 		cliPath:    "claude",
 		model:      strings.TrimSpace(entry.ModelID),
 		cmdFactory: exec.CommandContext,
 	}
-	if strings.TrimSpace(entry.SecretRef) == "" {
+	if strings.TrimSpace(entry.SecretRef) == "" && strings.TrimSpace(entry.Endpoint) != "" {
 		// Local entry: no cloud auth; route through the translation proxy.
 		c.baseURL = entry.Endpoint
-	} else {
-		// Cloud entry: resolve credentials from the secret source.
-		c.authToken, c.oauthToken = src.ProviderToken()
+		return c, nil
 	}
-	return c
+
+	// Cloud entry or synthesized claude-default (SecretRef == "" && Endpoint == ""):
+	// resolve credentials from the secret source.
+	c.authToken, c.oauthToken = src.ProviderToken()
+	if strings.TrimSpace(c.authToken) == "" && strings.TrimSpace(c.oauthToken) == "" {
+		return nil, fmt.Errorf("%w: entry %q requires ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN, or ~/.claude/.credentials.json", ErrClaudeSecretNotFound, entry.ID)
+	}
+	return c, nil
 }
 
 // Complete runs `claude -p <prompt>` and returns the trimmed stdout. No worktree,
-// no tools, no verification gate, no branch (the Completer contract — ADR 053).
+// no tools, no verification gate, no branch (the Completer contract: ADR 053).
 func (c *claudeCompleter) Complete(ctx context.Context, _ registry.RegistryEntry, prompt string) (string, error) {
 	runDir, err := os.MkdirTemp("", "agent-builder-claude-completer-*")
 	if err != nil {

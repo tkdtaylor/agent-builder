@@ -102,7 +102,7 @@ func TestNewClaudeCLIFromEntryThreadsModelID(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cap := &capturedCmd{}
 			// Cloud entries resolve a token from the source; local entries use baseURL and
-			// ignore it — a token-bearing source satisfies validate() in both cases.
+			// ignore it: a token-bearing source satisfies validate() in both cases.
 			cli := NewClaudeCLIFromEntry(tc.entry, &fakeClaudeSecretSource{authToken: "sk-test"}, t.TempDir())
 			cli.cmdFactory = stubClaudeExecFactory(t, "task/144-"+tc.name, cap)
 
@@ -121,7 +121,10 @@ func TestClaudeCompleterPassesModelWhenSet(t *testing.T) {
 	const model = "claude-sonnet-5"
 	cap := &capturedCmd{}
 	entry := registry.RegistryEntry{ID: "claude-sonnet", Harness: registry.HarnessClaudeCLI, ModelID: model, Endpoint: "http://localhost:4000", SecretRef: ""}
-	comp := newClaudeCompleter(entry, &fakeClaudeSecretSource{})
+	comp, err := newClaudeCompleter(entry, &fakeClaudeSecretSource{})
+	if err != nil {
+		t.Fatalf("newClaudeCompleter error = %v", err)
+	}
 	comp.cmdFactory = stubClaudeCompleterFactory(t, "ok", 0, cap)
 
 	if _, err := comp.Complete(context.Background(), registry.RegistryEntry{}, "hi"); err != nil {
@@ -135,11 +138,14 @@ func TestClaudeCompleterPassesModelWhenSet(t *testing.T) {
 	}
 }
 
-// TC-144-05: completer with an empty model → argv is exactly `-p <prompt>`.
+// TC-144-05: completer with an empty model -> argv is exactly `-p <prompt>`.
 func TestClaudeCompleterOmitsModelWhenEmpty(t *testing.T) {
 	cap := &capturedCmd{}
 	entry := registry.RegistryEntry{ID: "local", Harness: registry.HarnessClaudeCLI, ModelID: "", Endpoint: "http://localhost:4000", SecretRef: ""}
-	comp := newClaudeCompleter(entry, &fakeClaudeSecretSource{})
+	comp, err := newClaudeCompleter(entry, &fakeClaudeSecretSource{})
+	if err != nil {
+		t.Fatalf("newClaudeCompleter error = %v", err)
+	}
 	comp.cmdFactory = stubClaudeCompleterFactory(t, "ok", 0, cap)
 
 	if _, err := comp.Complete(context.Background(), registry.RegistryEntry{}, "hi"); err != nil {
@@ -157,7 +163,7 @@ func TestClaudeCompleterOmitsModelWhenEmpty(t *testing.T) {
 	}
 }
 
-// TC-144-06: setting the model does not disturb env construction — a cloud entry still
+// TC-144-06: setting the model does not disturb env construction: a cloud entry still
 // injects its OAuth token and an isolated HOME (≠ worktree).
 func TestClaudeModelFlagLeavesEnvUnchanged(t *testing.T) {
 	entry := registry.RegistryEntry{ID: "claude-oauth", Harness: registry.HarnessClaudeCLI, ModelID: "claude-opus-4-8", SecretRef: "anthropic-oauth"}

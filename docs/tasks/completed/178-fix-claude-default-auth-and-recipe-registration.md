@@ -2,7 +2,7 @@
 
 **Project:** agent-builder
 **Created:** 2026-10-31
-**Status:** ready
+**Status:** completed
 
 ## Goal
 
@@ -42,11 +42,11 @@ Fix two wiring defects that block out-of-the-box single-shot/planning calls and 
 
 ## Acceptance criteria
 
-- [ ] [REQ-178-01] TC-178-01: `CompleterForEntry` on a synthetic `claude-default` entry (`SecretRef: ""`, `Endpoint: ""`) resolves `ProviderToken()` from env or disk and passes it to `claude -p`.
-- [ ] [REQ-178-02] TC-178-02: `CompleterForEntry` on a local proxy entry (`SecretRef: ""`, `Endpoint: "http://127.0.0.1:4000"`) sets `ANTHROPIC_BASE_URL` and never calls `ProviderToken()`.
-- [ ] [REQ-178-03] TC-178-03: `recipe.SelectRecipe("agent-builder-worker")` succeeds when `internal/cli` is imported.
-- [ ] [REQ-178-04] TC-178-04: `skill.List()` includes `"agent-builder-worker"`, `"coding-agent"`, and `"docs-fix"`, and generic coding goals still resolve to `"coding-agent"`.
-- [ ] [REQ-178-05] TC-178-05: `make check` passes.
+- [x] [REQ-178-01] TC-178-01: `CompleterForEntry` on a synthetic `claude-default` entry (`SecretRef: ""`, `Endpoint: ""`) resolves `ProviderToken()` from env or disk and passes it to `claude -p`.
+- [x] [REQ-178-02] TC-178-02: `CompleterForEntry` on a local proxy entry (`SecretRef: ""`, `Endpoint: "http://127.0.0.1:4000"`) sets `ANTHROPIC_BASE_URL` and never calls `ProviderToken()`.
+- [x] [REQ-178-03] TC-178-03: `recipe.SelectRecipe("agent-builder-worker")` succeeds when `internal/cli` is imported.
+- [x] [REQ-178-04] TC-178-04: `skill.List()` includes `"agent-builder-worker"`, `"coding-agent"`, and `"docs-fix"`, and generic coding goals still resolve to `"coding-agent"`.
+- [x] [REQ-178-05] TC-178-05: `make check` passes.
 
 ## Verification plan
 

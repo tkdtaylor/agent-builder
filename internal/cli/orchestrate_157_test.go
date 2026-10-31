@@ -1,6 +1,6 @@
 package cli
 
-// Task 157 (L5) — the REAL control loop (runControlLoop / orchestrate machinery) built
+// Task 157 (L5): the REAL control loop (runControlLoop / orchestrate machinery) built
 // over a scripted stub Telegram getUpdates server via the production assembleOrchestrate
 // → inboundFromEnv → assembleTelegramInbound → telegram.NewAdapter wire.
 //
@@ -9,8 +9,8 @@ package cli
 //     as MsgNewGoal (it never breaks on an empty poll).
 //   - TC-157-07: the loop SURVIVES an all-rejected batch (the one-junk-message DoS) and
 //     still routes a subsequent valid message.
-//   - TC-157-08: cancelling the loop's top-level context — the SAME context wired into
-//     the adapter — still cleanly terminates both the adapter and the loop.
+//   - TC-157-08: cancelling the loop's top-level context: the SAME context wired into
+//     the adapter: still cleanly terminates both the adapter and the loop.
 //
 // The producer→consumer wire is genuine: the test creates ONE context, passes it as
 // assembleOverrides.ctx (which assembleOrchestrate threads through inboundFromEnv into
@@ -22,6 +22,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -169,7 +170,7 @@ func tc157AssembleLoop(t *testing.T, ctx context.Context, getenv func(string) st
 	return oc
 }
 
-// TC-157-06 — the real control loop survives idle polls and later delivers a message.
+// TC-157-06: the real control loop survives idle polls and later delivers a message.
 func TestTC157_06_ControlLoopSurvivesIdlePoll(t *testing.T) {
 	k := tc157GenKeys(t)
 	const idleBatches = 3
@@ -192,7 +193,7 @@ func TestTC157_06_ControlLoopSurvivesIdlePoll(t *testing.T) {
 	// The message derives goalID "tg-9-2". Its appearance in the registry proves the loop
 	// kept polling through the idle batches and routed the eventual message as MsgNewGoal.
 	if !tc157WaitRegistered(t, reg, "tg-9-2", 5*time.Second) {
-		t.Fatal("goal tg-9-2 never registered — loop terminated on an idle poll or never routed the message")
+		t.Fatal("goal tg-9-2 never registered: loop terminated on an idle poll or never routed the message")
 	}
 	// Non-vacuous survival evidence: more polls than idle batches occurred.
 	if got := atomic.LoadInt64(&calls); got <= idleBatches {
@@ -201,13 +202,16 @@ func TestTC157_06_ControlLoopSurvivesIdlePoll(t *testing.T) {
 
 	cancel()
 	select {
-	case <-loopDone:
+	case err := <-loopDone:
+		if err != nil && !errors.Is(err, context.Canceled) {
+			t.Fatalf("runControlLoop returned unexpected error: %v", err)
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("runControlLoop did not return after cancel")
 	}
 }
 
-// TC-157-07 — the real control loop survives an all-rejected batch (the DoS scenario)
+// TC-157-07: the real control loop survives an all-rejected batch (the DoS scenario)
 // and still delivers a subsequent valid message.
 func TestTC157_07_ControlLoopSurvivesRejectedBatch(t *testing.T) {
 	k := tc157GenKeys(t)
@@ -237,7 +241,7 @@ func TestTC157_07_ControlLoopSurvivesRejectedBatch(t *testing.T) {
 	go func() { loopDone <- runControlLoop(ctx, oc) }()
 
 	if !tc157WaitRegistered(t, reg, "tg-9-2", 5*time.Second) {
-		t.Fatal("goal tg-9-2 never registered — the rejected batch terminated the loop (DoS reproduced)")
+		t.Fatal("goal tg-9-2 never registered: the rejected batch terminated the loop (DoS reproduced)")
 	}
 	if got := atomic.LoadInt64(&calls); got < 2 {
 		t.Fatalf("poll count = %d, want >= 2 (loop must have re-polled past the rejected batch)", got)
@@ -245,13 +249,16 @@ func TestTC157_07_ControlLoopSurvivesRejectedBatch(t *testing.T) {
 
 	cancel()
 	select {
-	case <-loopDone:
+	case err := <-loopDone:
+		if err != nil && !errors.Is(err, context.Canceled) {
+			t.Fatalf("runControlLoop returned unexpected error: %v", err)
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("runControlLoop did not return after cancel")
 	}
 }
 
-// TC-157-08 — a genuine shutdown still cleanly terminates the control loop. The stub
+// TC-157-08: a genuine shutdown still cleanly terminates the control loop. The stub
 // never yields a message; cancelling the shared top-level context must unblock both the
 // adapter's re-poll loop and runControlLoop within a bounded time.
 func TestTC157_08_ControlLoopTerminatesOnShutdown(t *testing.T) {
@@ -273,13 +280,13 @@ func TestTC157_08_ControlLoopTerminatesOnShutdown(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for atomic.LoadInt64(&calls) < 1 {
 		if time.Now().After(deadline) {
-			t.Fatal("adapter never polled — loop did not start")
+			t.Fatal("adapter never polled: loop did not start")
 		}
 		time.Sleep(time.Millisecond)
 	}
 	select {
 	case err := <-loopDone:
-		t.Fatalf("runControlLoop returned (%v) BEFORE shutdown — an empty poll wrongly terminated it", err)
+		t.Fatalf("runControlLoop returned (%v) BEFORE shutdown: an empty poll wrongly terminated it", err)
 	default:
 	}
 
@@ -290,7 +297,7 @@ func TestTC157_08_ControlLoopTerminatesOnShutdown(t *testing.T) {
 			t.Fatalf("runControlLoop returned error on clean shutdown: %v", err)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("runControlLoop did not return within 5s of shutdown — cancel not wired through to the adapter")
+		t.Fatal("runControlLoop did not return within 5s of shutdown: cancel not wired through to the adapter")
 	}
 }
 

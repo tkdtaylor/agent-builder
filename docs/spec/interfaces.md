@@ -320,12 +320,13 @@ type Completer interface {
 func CompleterForEntry(entry registry.RegistryEntry) (Completer, error)
 ```
 
-- **Implementors:** `*ollamaCompleter` (ollama-native; wraps `ollamaclient.Chat`), `*claudeCompleter` (`claude -p`; auth mirrors `NewClaudeCLIFromEntry`), `*antigravityCompleter` (`agy --print --model`; subscription/OAuth) — ADR 059.
+- **Implementors:** `*ollamaCompleter` (ollama-native; wraps `ollamaclient.Chat`), `*claudeCompleter` (`claude -p`; auth mirrors `NewClaudeCLIFromEntry`), `*antigravityCompleter` (`agy --print --model`; subscription/OAuth) (ADR 059).
 - **Consumers:** `internal/cli` task-110 wiring (closure adapts `CompleterForEntry` → `orchestrator/planner.Invoker`).
 - **Dispatch contract (`CompleterForEntry`):**
   - `HarnessOllamaNative` → ollama-native completer; blank `Endpoint` or `ModelID` returns an error.
-  - `HarnessClaudeCLI` → `claudeCompleter` (runs `claude -p <prompt>`; ADR 059); `HarnessAntigravityCLI` → `antigravityCompleter` (runs `agy --print <prompt> --model <model>`; ADR 059).
-  - `HarnessCodexCLI` / `HarnessGeminiCLI` (deprecated) / unknown harness → `nil, fmt.Errorf("harness %q … not yet supported: %w", ErrSingleShotUnsupported)` (fail-closed; never silently wrong — ADR 053 §2).
+  - `HarnessClaudeCLI` → `claudeCompleter` (runs `claude -p <prompt>`; ADR 059, task 178). Cloud entries resolve credentials via `src.ProviderToken()`; synthesized `claude-default` entries (`SecretRef == ""` and `Endpoint == ""`) resolve credentials via `src.ProviderToken()`, returning `ErrClaudeSecretNotFound` if absent; local entries (`SecretRef == ""` and `Endpoint != ""`) route through the translation proxy with placeholder auth without consulting the secret source.
+  - `HarnessAntigravityCLI` → `antigravityCompleter` (runs `agy --print <prompt> --model <model>`; ADR 059).
+  - `HarnessCodexCLI` / `HarnessGeminiCLI` (deprecated) / unknown harness → `nil, fmt.Errorf("harness %q … not yet supported: %w", ErrSingleShotUnsupported)` (fail-closed; never silently wrong: ADR 053 §2).
 - **Request shape (ollama-native):** exactly one `{Role: "user", Content: prompt}` message, `Tools: nil`, `Stream: false`. No tool-call loop; a single `Chat` round-trip.
 - **Context threading:** the caller's `context.Context` is passed into `Chat`; a hung local model cannot wedge the caller.
 - **Error contract:** `Chatter` errors and context cancellation are propagated wrapped; the returned string is empty on any error path.
@@ -852,12 +853,11 @@ type Containment struct {
   default (ADR 066 / task 177): `skill.SelectForGoal(text, <registered skills>,
   DefaultRecipeName)` keyword-matches the text against each registered `Manifest` and
   returns the selected `Manifest.RecipeName`, with `DefaultRecipeName` (`coding-agent`)
-  as the **fallback** parameter, no longer the sole selector. The built-in
-  `coding-agent` skill is registered at package init (`internal/orchestrator/skills.go`)
-  and declares `RecipeName: "coding-agent"`, so with only that skill registered every
-  free-form goal still resolves to `coding-agent` (a true no-op for the single-skill
-  deployment shape). An explicit `"<recipe>:"` prefix bypasses skill selection (the
-  operator named a recipe directly). `Plan` errors only on a hard configuration fault
+  as the **fallback** parameter, no longer the sole selector. Built-in skills
+  (`coding-agent`, `docs-fix`, `agent-builder-worker`) are registered at package init
+  (`internal/orchestrator/skills.go`), each declaring their respective `RecipeName`.
+  Generic coding goals with no specialized skill keyword match resolve to `coding-agent`.
+  An explicit `"<recipe>:"` prefix bypasses skill selection (the operator named a recipe directly). `Plan` errors only on a hard configuration fault
   (an unregistered fallback skill). The `StructuredPlanner.Skills` field injects a
   registry snapshot for testing; nil means the live package registry. The `LLMPlanner`
   is a named follow-on (ADR 046 §6) behind the same seam; its recipe names are always

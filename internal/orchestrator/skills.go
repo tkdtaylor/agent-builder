@@ -25,6 +25,20 @@ func init() {
 		RequiredPermissions: []string{"repo-write", "branch-publish"},
 		GateChecks:          []string{"build", "test", "lint", "dep-scan", "code-scanner"},
 	})
+	_ = skill.Register("docs-fix", skill.Manifest{
+		Name:                "docs-fix",
+		Description:         "docsfix markdown lint",
+		RecipeName:          "docs-fix",
+		RequiredPermissions: []string{"repo-write", "branch-publish"},
+		GateChecks:          []string{"lint", "code-scanner"},
+	})
+	_ = skill.Register("agent-builder-worker", skill.Manifest{
+		Name:                "agent-builder-worker",
+		Description:         "agentbuilderworker recipe verification",
+		RecipeName:          "agent-builder-worker",
+		RequiredPermissions: []string{"repo-write", "branch-publish"},
+		GateChecks:          []string{"build", "test", "lint", "dep-scan", "code-scanner"},
+	})
 }
 
 // liveSkillRegistry snapshots the package-level skill registry into a plain map

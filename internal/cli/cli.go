@@ -14,12 +14,16 @@ import (
 
 	"github.com/tkdtaylor/agent-builder/internal/audit"
 	"github.com/tkdtaylor/agent-builder/internal/gate"
+	"github.com/tkdtaylor/agent-builder/internal/recipe/agentbuilderworker"
 	"github.com/tkdtaylor/agent-builder/internal/recipe/docsfix"
 	runtimewiring "github.com/tkdtaylor/agent-builder/internal/runtime"
 	"github.com/tkdtaylor/agent-builder/internal/supervisor"
 )
 
-var _ = docsfix.DocsFixGate{} // ensure init() is triggered by importing docsfix
+var (
+	_ = docsfix.DocsFixGate{}                       // ensure init() is triggered by importing docsfix
+	_ = agentbuilderworker.AgentBuilderWorkerGate{} // ensure init() is triggered by importing agentbuilderworker
+)
 
 const (
 	ExitOK      = 0
@@ -56,7 +60,7 @@ func Main(config Config) int {
 	if config.Run == nil {
 		config.Run = func() error {
 			// The single-task CLI path has no orchestrator/goalID, so no cancellation
-			// context applies — pass context.Background() (the run-loop's ctx.Done()
+			// context applies: pass context.Background() (the run-loop's ctx.Done()
 			// arm never fires here; the wall-clock timeout remains the only kill
 			// trigger). Cancellation is the orchestrate path's concern (task 116).
 			return runtimewiring.RunFromEnv(context.Background(), config.Stdout)

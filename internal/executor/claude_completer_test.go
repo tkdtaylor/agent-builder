@@ -73,7 +73,10 @@ func TestCompleterForEntryClaudeReturnsCompleter(t *testing.T) {
 // TC-135-02: claudeCompleter runs `claude -p <prompt>` and returns trimmed stdout.
 func TestClaudeCompleterRunsPrintModeAndReturnsStdout(t *testing.T) {
 	cap := &capturedCmd{}
-	comp := newClaudeCompleter(testClaudeEntry("", "http://localhost:4000"), &fakeClaudeSecretSource{})
+	comp, err := newClaudeCompleter(testClaudeEntry("", "http://localhost:4000"), &fakeClaudeSecretSource{})
+	if err != nil {
+		t.Fatalf("newClaudeCompleter error = %v", err)
+	}
 	comp.cmdFactory = stubClaudeCompleterFactory(t, "  Paris\n", 0, cap)
 
 	got, err := comp.Complete(context.Background(), registry.RegistryEntry{}, "What is the capital of France?")
@@ -96,12 +99,15 @@ func TestClaudeCompleterRunsPrintModeAndReturnsStdout(t *testing.T) {
 	}
 }
 
-// TC-135-03: auth env mirrors NewClaudeCLIFromEntry — cloud injects the token; local
+// TC-135-03: auth env mirrors NewClaudeCLIFromEntry: cloud injects the token; local
 // injects ANTHROPIC_BASE_URL + the placeholder and no real key.
 func TestClaudeCompleterAuthEnvCloudVsLocal(t *testing.T) {
 	t.Run("cloud", func(t *testing.T) {
 		cap := &capturedCmd{}
-		comp := newClaudeCompleter(testClaudeEntry("anthropic-key", ""), &fakeClaudeSecretSource{authToken: "sk-test-123"})
+		comp, err := newClaudeCompleter(testClaudeEntry("anthropic-key", ""), &fakeClaudeSecretSource{authToken: "sk-test-123"})
+		if err != nil {
+			t.Fatalf("newClaudeCompleter error = %v", err)
+		}
 		comp.cmdFactory = stubClaudeCompleterFactory(t, "ok", 0, cap)
 		if _, err := comp.Complete(context.Background(), registry.RegistryEntry{}, "hi"); err != nil {
 			t.Fatalf("Complete error = %v", err)
@@ -113,7 +119,10 @@ func TestClaudeCompleterAuthEnvCloudVsLocal(t *testing.T) {
 	})
 	t.Run("local", func(t *testing.T) {
 		cap := &capturedCmd{}
-		comp := newClaudeCompleter(testClaudeEntry("", "http://localhost:4000"), &fakeClaudeSecretSource{})
+		comp, err := newClaudeCompleter(testClaudeEntry("", "http://localhost:4000"), &fakeClaudeSecretSource{})
+		if err != nil {
+			t.Fatalf("newClaudeCompleter error = %v", err)
+		}
 		comp.cmdFactory = stubClaudeCompleterFactory(t, "ok", 0, cap)
 		if _, err := comp.Complete(context.Background(), registry.RegistryEntry{}, "hi"); err != nil {
 			t.Fatalf("Complete error = %v", err)
@@ -136,7 +145,10 @@ func TestClaudeCompleterAuthEnvCloudVsLocal(t *testing.T) {
 // TC-135-04: non-zero exit returns a sanitized error with no raw token; result empty.
 func TestClaudeCompleterNonZeroExitSanitizedError(t *testing.T) {
 	cap := &capturedCmd{}
-	comp := newClaudeCompleter(testClaudeEntry("anthropic-key", ""), &fakeClaudeSecretSource{authToken: "sk-secret-xyz"})
+	comp, err := newClaudeCompleter(testClaudeEntry("anthropic-key", ""), &fakeClaudeSecretSource{authToken: "sk-secret-xyz"})
+	if err != nil {
+		t.Fatalf("newClaudeCompleter error = %v", err)
+	}
 	// The helper prints stdout (which embeds the token) then exits non-zero.
 	comp.cmdFactory = stubClaudeCompleterFactory(t, "boom sk-secret-xyz failed", 1, cap)
 
@@ -159,7 +171,10 @@ func TestClaudeCompleterNonZeroExitSanitizedError(t *testing.T) {
 func TestClaudeCompleterContextCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	comp := newClaudeCompleter(testClaudeEntry("", "http://localhost:4000"), &fakeClaudeSecretSource{})
+	comp, err := newClaudeCompleter(testClaudeEntry("", "http://localhost:4000"), &fakeClaudeSecretSource{})
+	if err != nil {
+		t.Fatalf("newClaudeCompleter error = %v", err)
+	}
 	comp.cmdFactory = stubClaudeCompleterFactory(t, "Paris", 0, &capturedCmd{})
 
 	got, err := comp.Complete(ctx, registry.RegistryEntry{}, "hi")

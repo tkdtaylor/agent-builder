@@ -20,7 +20,7 @@ import (
 var ErrSingleShotUnsupported = errors.New("single-shot completion not yet supported")
 
 // Completer sends ONE prompt to the model behind a registry entry and returns the
-// raw text — the non-agentic counterpart to supervisor.Executor.Run.
+// raw text: the non-agentic counterpart to supervisor.Executor.Run.
 // No worktree, no tools, no verification gate, no branch.
 type Completer interface {
 	Complete(ctx context.Context, entry registry.RegistryEntry, prompt string) (string, error)
@@ -63,7 +63,7 @@ func (c *ollamaCompleter) Complete(ctx context.Context, entry registry.RegistryE
 // It dispatches on entry.Harness:
 //   - HarnessOllamaNative → the ollama-native completer.
 //   - HarnessClaudeCLI / HarnessCodexCLI / HarnessGeminiCLI → fail-closed with
-//     a typed ErrSingleShotUnsupported error (never silently wrong — ADR 053 §2).
+//     a typed ErrSingleShotUnsupported error (never silently wrong: ADR 053 §2).
 //   - unknown harness → fail-closed with ErrSingleShotUnsupported.
 func CompleterForEntry(entry registry.RegistryEntry) (Completer, error) {
 	switch entry.Harness {
@@ -82,17 +82,23 @@ func CompleterForEntry(entry registry.RegistryEntry) (Completer, error) {
 
 	case registry.HarnessClaudeCLI:
 		// ADR 059: Claude single-shot via `claude -p`. Credentials come from the chained
-		// (env → disk) secret source (cloud) or the translation-proxy endpoint (local entry).
+		// (env -> disk) secret source (cloud or synthesized default) or the translation-proxy
+		// endpoint (local entry).
 		// ADR 033: env token preferred; disk OAuth fallback when env empty (REQ-143-03).
-		// For cloud entries (non-empty SecretRef), the chained source resolves auth by
-		// reading env first, then falling back to ~/.claude/.credentials.json on-disk
-		// login when env tokens are absent. For local entries (empty SecretRef), disk
-		// fallback is safe since the chained source is never consulted — newClaudeCompleter
+		// For cloud entries (non-empty SecretRef) and synthesized claude-default entries
+		// (empty SecretRef and Endpoint), the chained source resolves auth by reading env
+		// first, then falling back to ~/.claude/.credentials.json on-disk login when env
+		// tokens are absent. For local entries (empty SecretRef and non-empty Endpoint),
+		// disk fallback is safe since the chained source is never consulted: newClaudeCompleter
 		// sets BaseURL for local mode and auth resolution is skipped.
 		envSrc := secrets.NewEnvSecretSource()
 		diskSrc := secrets.NewDiskOAuthSecretSource()
 		chainedSrc := secrets.NewChainedSecretSource(envSrc, diskSrc)
-		return newClaudeCompleter(entry, chainedSrc), nil
+		c, err := newClaudeCompleter(entry, chainedSrc)
+		if err != nil {
+			return nil, err
+		}
+		return c, nil
 
 	case registry.HarnessAntigravityCLI:
 		// ADR 059: agy single-shot via `agy --print`. Subscription/OAuth (~/.antigravity).
