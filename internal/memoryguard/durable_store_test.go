@@ -1,6 +1,6 @@
 package memoryguard_test
 
-// Task 172: DurableStore[P] — memory-guard-gated, crash-safe cross-session store.
+// Task 172: DurableStore[P]: memory-guard-gated, crash-safe cross-session store.
 // Reuses stubRunner/newStubRunner from memoryguard_test.go.
 
 import (
@@ -18,7 +18,7 @@ func allowWrite(s *stubRunner) {
 }
 func denyWrite(s *stubRunner) { s.setResponse("validate_write", map[string]any{"allow": false}) }
 func allowRead(s *stubRunner) {
-	s.setResponse("validate_read", map[string]any{"allow": true, "content_redacted": ""})
+	s.setResponse("validate_read", map[string]any{"allow": true, "content_redacted": "ok"})
 }
 func denyRead(s *stubRunner) { s.setResponse("validate_read", map[string]any{"allow": false}) }
 func allowDelete(s *stubRunner) {
@@ -141,7 +141,7 @@ func TestTC172_04_GetDeniedNeverReturnsCached(t *testing.T) {
 		t.Fatalf("Get err = %v, want ErrReadGateDenied", err)
 	}
 	if ok || v != "" {
-		t.Fatalf("Get on denied read = (%q, %v), want (\"\", false) — the cached value must NEVER be returned", v, ok)
+		t.Fatalf("Get on denied read = (%q, %v), want (\"\", false): the cached value must NEVER be returned", v, ok)
 	}
 }
 
@@ -185,11 +185,11 @@ func TestTC172_06_DeleteTamperDropsEntry(t *testing.T) {
 	}
 	v, ok, gerr := store.Get("k1")
 	if gerr != nil || ok || v != "" {
-		t.Fatalf("Get(k1) after tampered Delete = (%q,%v,%v), want (\"\",false,nil) — entry must be gone", v, ok, gerr)
+		t.Fatalf("Get(k1) after tampered Delete = (%q,%v,%v), want (\"\",false,nil): entry must be gone", v, ok, gerr)
 	}
 }
 
-// TC-172-07: Delete durably removes the entry (tombstone survives restart) — L5.
+// TC-172-07: Delete durably removes the entry (tombstone survives restart) (L5).
 func TestTC172_07_DeleteDurableAcrossConstruction(t *testing.T) {
 	dir := t.TempDir()
 	stub := newStubRunner()
@@ -210,11 +210,11 @@ func TestTC172_07_DeleteDurableAcrossConstruction(t *testing.T) {
 	}
 	v, ok, gerr := store2.Get("k1")
 	if gerr != nil || ok || v != "" {
-		t.Fatalf("store2.Get(k1) = (%q,%v,%v), want (\"\",false,nil) — tombstone must survive reconstruction", v, ok, gerr)
+		t.Fatalf("store2.Get(k1) = (%q,%v,%v), want (\"\",false,nil): tombstone must survive reconstruction", v, ok, gerr)
 	}
 }
 
-// TC-172-08: cross-construction durability for writes (the load-bearing proof) — L5.
+// TC-172-08: cross-construction durability for writes (the load-bearing proof) (L5).
 func TestTC172_08_WritesDurableAcrossConstruction(t *testing.T) {
 	dir := t.TempDir()
 	stub := newStubRunner()
@@ -233,7 +233,7 @@ func TestTC172_08_WritesDurableAcrossConstruction(t *testing.T) {
 	for k, want := range map[string]string{"k1": "v1", "k2": "v2"} {
 		v, ok, gerr := store2.Get(k)
 		if gerr != nil || !ok || v != want {
-			t.Errorf("store2.Get(%s) = (%q,%v,%v), want (%s,true,nil) — write must survive reconstruction", k, v, ok, gerr, want)
+			t.Errorf("store2.Get(%s) = (%q,%v,%v), want (%s,true,nil): write must survive reconstruction", k, v, ok, gerr, want)
 		}
 	}
 }

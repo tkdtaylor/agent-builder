@@ -35,9 +35,9 @@ func TestValidateRead_TC165_01_SendsCorrectWireRequest(t *testing.T) {
 	if query != "goal:abc123" {
 		t.Errorf("TC-165-01: IPC query: want %q, got %q", "goal:abc123", query)
 	}
-	identity, _ := call.req["identity"].(string)
-	if identity != "agent-builder/orchestrator" {
-		t.Errorf("TC-165-01: IPC identity: want %q, got %q", "agent-builder/orchestrator", identity)
+	idObj, _ := call.req["identity"].(map[string]any)
+	if idObj["spiffe_id"] != "spiffe://agent-builder.local/agent-builder/orchestrator" || idObj["trust_tier"] != "attested" {
+		t.Errorf("TC-165-01: IPC identity: want spiffe://agent-builder.local/agent-builder/orchestrator attested, got %v", call.req["identity"])
 	}
 	// The request must carry exactly these three fields, mirroring validate_write's shape.
 	if len(call.req) != 3 {
