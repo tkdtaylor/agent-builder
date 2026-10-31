@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -16,8 +17,9 @@ import (
 )
 
 var (
-	ErrMissingCommand  = errors.New("armor: missing command")
-	ErrMalformedOutput = errors.New("armor: malformed output")
+	ErrMissingCommand     = errors.New("armor: missing command")
+	ErrMalformedOutput    = errors.New("armor: malformed output")
+	ErrArmorProcessFailed = errors.New("armor: process failed")
 )
 
 // Runner is the external invocation seam used by Guard.
@@ -40,23 +42,32 @@ type Request struct {
 
 // Response is the external armor result shape consumed by the adapter.
 type Response struct {
-	Decision string            `json:"decision"`
+	Decision string            `json:"decision,omitempty"`
 	Reason   string            `json:"reason,omitempty"`
 	Findings []Finding         `json:"findings,omitempty"`
 	Warnings []string          `json:"warnings,omitempty"`
 	Metadata map[string]string `json:"metadata,omitempty"`
+
+	// Real armor CLI and daemon fields.
+	Verdict  string `json:"verdict,omitempty"`
+	SignalID string `json:"signal_id,omitempty"`
+	Message  string `json:"message,omitempty"`
+	ExitCode *int   `json:"exit_code,omitempty"`
 }
 
 // Finding is one armor finding.
 type Finding struct {
-	Category string `json:"category"`
+	Category string `json:"category,omitempty"`
 	Severity string `json:"severity,omitempty"`
 	Message  string `json:"message,omitempty"`
+	RuleID   string `json:"rule_id,omitempty"`
+	Summary  string `json:"summary,omitempty"`
 }
 
 // ProcessRunner invokes an external armor-compatible command over JSON stdin/stdout.
 type ProcessRunner struct {
-	Command []string
+	Command        []string
+	SubcommandMode bool
 }
 
 // Run sends the request JSON to the configured command and parses JSON output.
@@ -65,34 +76,113 @@ func (r ProcessRunner) Run(ctx context.Context, request Request) (Response, erro
 		return Response{}, ErrMissingCommand
 	}
 
-	payload, err := json.Marshal(request)
-	if err != nil {
-		return Response{}, fmt.Errorf("armor: marshal request: %w", err)
+	var args []string
+	var stdinBytes []byte
+
+	isRealCLI := r.SubcommandMode || (len(r.Command) == 1 && filepath.Base(r.Command[0]) == "armor")
+	if isRealCLI {
+		if request.Kind == string(ingestion.CandidateKindToolCall) || request.ToolName != "" {
+			args = append(args, "check", "tool")
+			if request.ToolName != "" {
+				args = append(args, "--tool-name", request.ToolName)
+			}
+			args = append(args, "--json")
+			if len(request.Arguments) > 0 {
+				stdinBytes = request.Arguments
+			} else {
+				stdinBytes = []byte("{}")
+			}
+		} else if strings.TrimSpace(request.SourceURI) != "" {
+			args = append(args, "check", "fetched", "--url", request.SourceURI, "--json")
+			stdinBytes = []byte(request.Content)
+		} else {
+			args = append(args, "check", "input", "--json")
+			stdinBytes = []byte(request.Content)
+		}
+	} else {
+		payload, err := json.Marshal(request)
+		if err != nil {
+			return Response{}, fmt.Errorf("armor: marshal request: %w", err)
+		}
+		stdinBytes = payload
 	}
 
-	cmd := exec.CommandContext(ctx, r.Command[0], r.Command[1:]...)
-	cmd.Stdin = bytes.NewReader(payload)
+	cmd := exec.CommandContext(ctx, r.Command[0], append(r.Command[1:], args...)...)
+	cmd.Stdin = bytes.NewReader(stdinBytes)
 
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		detail := strings.TrimSpace(stderr.String())
-		if detail == "" {
-			detail = strings.TrimSpace(stdout.String())
+	runErr := cmd.Run()
+	if runErr != nil {
+		var exitErr *exec.ExitError
+		if errors.As(runErr, &exitErr) && exitErr.ExitCode() == 100 && len(bytes.TrimSpace(stdout.Bytes())) > 0 {
+			// Real armor CLI exits with code 100 on block verdict.
+			// Valid JSON output is processed below.
+		} else {
+			detail := strings.TrimSpace(stderr.String())
+			if detail == "" {
+				detail = strings.TrimSpace(stdout.String())
+			}
+			if detail == "" {
+				detail = runErr.Error()
+			}
+			return Response{}, fmt.Errorf("armor: invocation failed: %w: %s", runErr, detail)
 		}
-		if detail == "" {
-			detail = err.Error()
-		}
-		return Response{}, fmt.Errorf("armor: invocation failed: %w: %s", err, detail)
 	}
 
-	var response Response
-	if err := json.Unmarshal(stdout.Bytes(), &response); err != nil {
+	return ParseResponse(stdout.Bytes())
+}
+
+// ParseResponse parses raw JSON output from an armor process, supporting both the
+// legacy {"decision":"..."} adapter shape and the real armor CLI {"verdict":"..."} shape.
+func ParseResponse(data []byte) (Response, error) {
+	return parseResponse(data)
+}
+
+func parseResponse(data []byte) (Response, error) {
+	var resp Response
+	if err := json.Unmarshal(data, &resp); err != nil {
 		return Response{}, fmt.Errorf("%w: %v", ErrMalformedOutput, err)
 	}
-	return response, nil
+
+	if strings.TrimSpace(resp.Decision) == "" && strings.TrimSpace(resp.Verdict) != "" {
+		switch strings.ToLower(strings.TrimSpace(resp.Verdict)) {
+		case "pass", "advisory":
+			resp.Decision = string(ingestion.DecisionAllow)
+			if strings.TrimSpace(resp.Reason) == "" {
+				resp.Reason = strings.TrimSpace(resp.Message)
+			}
+		case "block":
+			resp.Decision = string(ingestion.DecisionBlock)
+			reason := strings.TrimSpace(resp.Message)
+			if reason == "" {
+				reason = strings.TrimSpace(resp.SignalID)
+			}
+			resp.Reason = reason
+			if len(resp.Findings) == 0 && (resp.SignalID != "" || resp.Message != "") {
+				resp.Findings = []Finding{
+					{
+						RuleID:   strings.TrimSpace(resp.SignalID),
+						Summary:  strings.TrimSpace(resp.Message),
+						Category: strings.TrimSpace(resp.SignalID),
+						Message:  strings.TrimSpace(resp.Message),
+					},
+				}
+			}
+		case "error":
+			detail := strings.TrimSpace(resp.Message)
+			if detail == "" {
+				detail = "error verdict"
+			}
+			return Response{}, fmt.Errorf("%w: %s", ErrArmorProcessFailed, detail)
+		default:
+			return Response{}, fmt.Errorf("%w: unrecognized verdict %q", ErrArmorProcessFailed, resp.Verdict)
+		}
+	}
+
+	return resp, nil
 }
 
 // Config configures an armor Guard.
@@ -170,6 +260,42 @@ func (g Guard) decide(ctx context.Context, id ingestion.CandidateID, kind ingest
 }
 
 func mapResponse(id ingestion.CandidateID, kind ingestion.CandidateKind, response Response) ingestion.Decision {
+	if strings.TrimSpace(response.Decision) == "" && strings.TrimSpace(response.Verdict) != "" {
+		switch strings.ToLower(strings.TrimSpace(response.Verdict)) {
+		case "pass", "advisory":
+			response.Decision = string(ingestion.DecisionAllow)
+			if strings.TrimSpace(response.Reason) == "" {
+				response.Reason = strings.TrimSpace(response.Message)
+			}
+		case "block":
+			response.Decision = string(ingestion.DecisionBlock)
+			if strings.TrimSpace(response.Reason) == "" {
+				reason := strings.TrimSpace(response.Message)
+				if reason == "" {
+					reason = strings.TrimSpace(response.SignalID)
+				}
+				response.Reason = reason
+			}
+			if len(response.Findings) == 0 && (response.SignalID != "" || response.Message != "") {
+				response.Findings = []Finding{
+					{
+						RuleID:   strings.TrimSpace(response.SignalID),
+						Summary:  strings.TrimSpace(response.Message),
+						Category: strings.TrimSpace(response.SignalID),
+						Message:  strings.TrimSpace(response.Message),
+					},
+				}
+			}
+		case "error":
+			response.Decision = "error"
+			if strings.TrimSpace(response.Reason) == "" {
+				response.Reason = strings.TrimSpace(response.Message)
+			}
+		default:
+			response.Decision = "error"
+		}
+	}
+
 	metadata := cloneMetadata(response.Metadata)
 	addWarnings(metadata, response.Warnings)
 	addFindings(metadata, response.Findings)
@@ -261,8 +387,12 @@ func addFindings(metadata map[string]string, findings []Finding) {
 	categories := make([]string, 0, len(findings))
 	severities := make([]string, 0, len(findings))
 	for _, finding := range findings {
-		if category := strings.TrimSpace(finding.Category); category != "" {
-			categories = append(categories, category)
+		cat := strings.TrimSpace(finding.Category)
+		if cat == "" {
+			cat = strings.TrimSpace(finding.RuleID)
+		}
+		if cat != "" {
+			categories = append(categories, cat)
 		}
 		if severity := strings.TrimSpace(finding.Severity); severity != "" {
 			severities = append(severities, severity)
@@ -314,8 +444,14 @@ func firstFindingMessage(findings []Finding) string {
 		if message := strings.TrimSpace(finding.Message); message != "" {
 			return message
 		}
+		if summary := strings.TrimSpace(finding.Summary); summary != "" {
+			return summary
+		}
 		if category := strings.TrimSpace(finding.Category); category != "" {
 			return category
+		}
+		if ruleID := strings.TrimSpace(finding.RuleID); ruleID != "" {
+			return ruleID
 		}
 	}
 	return ""
