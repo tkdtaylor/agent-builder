@@ -1089,6 +1089,48 @@ func SelectForGoal(goalText string, registry map[string]Manifest, fallback strin
 
 ---
 
+### Secure channel envelope (`internal/envelope`)
+
+Cryptographic primitives for signing, encryption, and replay prevention. Wire-compatible with `agent-mesh` (ADR 045). Pure leaf (F-007): imports only stdlib and `golang.org/x/crypto`.
+
+```go
+type Envelope struct {
+	From    string `json:"from"`
+	To      string `json:"to"`
+	Nonce   string `json:"nonce"`   // 24-byte hex (AEAD) or 16-byte hex (agent-mesh)
+	TS      string `json:"ts"`      // RFC3339 or Unix timestamp
+	Payload string `json:"payload"` // hex-encoded ciphertext or plaintext
+	Sig     string `json:"sig"`     // hex-encoded Ed25519 signature
+}
+
+func NewNumericTSEnvelope(from, to, nonce string, tsUnix int64, payload string) Envelope
+func WithNumericTS(env Envelope) Envelope
+func SignMeshCompatible(env Envelope, priv ed25519.PrivateKey) (Envelope, error)
+func GenerateNonce() (string, error)
+func NowRFC3339() string
+
+func Sign(env Envelope, priv ed25519.PrivateKey) (Envelope, error)
+func Verify(env Envelope, pub ed25519.PublicKey) error
+func VerifySignedOnly(env Envelope, signPub ed25519.PublicKey, cache *ReplayCache) error
+func VerifyAndOpen(env Envelope, signPub ed25519.PublicKey, cache *ReplayCache, recipX25519Priv [32]byte, senderX25519Pub [32]byte) ([]byte, error)
+
+type ReplayCache struct { /* unexported */ }
+func NewReplayCache(window time.Duration) *ReplayCache
+func (rc *ReplayCache) Check(nonce string, ts time.Time) error
+
+var ErrUnknownKey error
+var ErrBadSignature error
+var ErrReplay error
+var ErrStaleTimestamp error
+var ErrDecryptionFailed error
+```
+
+- **Wire compatibility:** `Envelope.UnmarshalJSON` accepts both string `"ts"` and integer `"ts"` (`int64`). `Envelope.MarshalJSON` emits integer `"ts"` when constructed via `NewNumericTSEnvelope` or when unmarshaled from integer `"ts"`.
+- **Inbound processing order:** inbound signed/sealed messages must execute (1) signature verify, (2) replay cache check, and (3) AEAD decrypt. `VerifyAndOpen` enforces this safe ordering.
+- **Leaf isolation (F-007):** pure leaf absent from the supervisor import graph. Enforced by `make fitness-envelope-isolation`.
+
+---
+
 ### Orchestrator↔worker transport (`internal/channel/worker`)
 
 The transport adapter carries work-items and results across the orchestrator↔worker

@@ -1002,6 +1002,20 @@ run_finished    outcome; error when outcome is failed or timed-out
 {"outcome":"completed","run_id":"019/box-019","timestamp":"2026-06-05T12:00:03Z","type":"run_finished","version":"1"}
 ```
 
+### Format: Secure Channel Envelope JSON
+
+- **Producer:** `internal/envelope` (via `Sign`, `Seal`, `NewNumericTSEnvelope`), `internal/channel/worker`, `internal/channel/telegram`, and external `agent-mesh` peers.
+- **Consumer:** `internal/envelope` (via `Verify`, `VerifyAndOpen`, `VerifySignedOnly`), `internal/channel/worker`, `internal/channel/telegram`, and external `agent-mesh` peers.
+- **Encoding:** UTF-8 JSON object with stable field order (`from`, `to`, `nonce`, `ts`, `payload`, `sig`).
+- **Fields:**
+  - `from` (string): sender identity URI (e.g. `spiffe://...` or role name).
+  - `to` (string): recipient identity URI or role name.
+  - `nonce` (string): hex-encoded nonce (24 bytes for AEAD sealed envelopes, 16 bytes for `agent-mesh` sign-only envelopes).
+  - `ts` (string or integer): timestamp. Accepted as either an RFC3339 string (e.g. `"2026-07-12T00:00:00Z"`), a quoted Unix seconds string (e.g. `"1752000000"`), or an unquoted JSON integer Unix timestamp (e.g. `1752000000` for `agent-mesh` wire compatibility, ADR 045).
+  - `payload` (string): hex-encoded ciphertext (sealed envelopes) or plaintext (sign-only envelopes).
+  - `sig` (string): hex-encoded Ed25519 signature over canonical signing bytes (`sig` set to empty string `""`).
+- **Canonical signing bytes:** JSON serialization of the envelope with `sig: ""` in field order `from, to, nonce, ts, payload, sig`. Numeric `ts` is preserved as an integer during signing bytes generation for integer-`ts` envelopes.
+
 ---
 
 ## Derived data

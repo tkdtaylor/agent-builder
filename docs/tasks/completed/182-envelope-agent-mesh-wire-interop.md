@@ -2,7 +2,7 @@
 
 **Project:** agent-builder
 **Created:** 2026-10-31
-**Status:** ready
+**Status:** completed
 
 ## Goal
 
@@ -45,11 +45,11 @@ However, `agent-mesh/mesh.go:65` declares `TS int64`, which marshals as `"ts":17
 
 ## Acceptance criteria
 
-- [ ] [REQ-182-01] TC-182-01: `json.Unmarshal` of an `agent-mesh` JSON envelope (`"ts": 1752000000`) succeeds and sets `env.TS == "1752000000"`.
-- [ ] [REQ-182-02] TC-182-02: Bidirectional signature verification between `agent-mesh`'s exact canonical JSON (`{"from":...,"to":...,"nonce":...,"ts":<int64>,"payload":...,"sig":""}`) and `internal/envelope.Sign` / `Verify` succeeds.
-- [ ] [REQ-182-03] TC-182-03: Existing string-`TS` envelopes marshal and sign identically to pre-task behavior.
-- [ ] [REQ-182-04] TC-182-04: `VerifySignedOnly` verifies signature, timestamp window, and replay protection on a 16-byte-nonce `agent-mesh` envelope, rejecting tampered or replayed messages with `ErrBadSignature` / `ErrReplay`.
-- [ ] [REQ-182-05] TC-182-05: `make fitness-envelope-isolation` (F-007) and `make check` pass.
+- [x] [REQ-182-01] TC-182-01: `json.Unmarshal` of an `agent-mesh` JSON envelope (`"ts": 1752000000`) succeeds and sets `env.TS == "1752000000"`.
+- [x] [REQ-182-02] TC-182-02: Bidirectional signature verification between `agent-mesh`'s exact canonical JSON (`{"from":...,"to":...,"nonce":...,"ts":<int64>,"payload":...,"sig":""}`) and `internal/envelope.Sign` / `Verify` succeeds.
+- [x] [REQ-182-03] TC-182-03: Existing string-`TS` envelopes marshal and sign identically to pre-task behavior.
+- [x] [REQ-182-04] TC-182-04: `VerifySignedOnly` verifies signature, timestamp window, and replay protection on a 16-byte-nonce `agent-mesh` envelope, rejecting tampered or replayed messages with `ErrBadSignature` / `ErrReplay`.
+- [x] [REQ-182-05] TC-182-05: `make fitness-envelope-isolation` (F-007) and `make check` pass.
 
 ## Verification plan
 
