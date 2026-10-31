@@ -406,12 +406,13 @@ func assembleForPolicyTest(t *testing.T, pol orchestrator.PolicyClient, spy *spy
 	t.Helper()
 	setBaseConfigEnv(t)
 	oc, cleanup, err := assembleOrchestrate(Config{Stdout: discard(), Stderr: discard()}, assembleOverrides{
-		policyClient: pol,
-		dispatch:     spy.fn,
-		auditSink:    sink,
-		planner:      twoRecipePlanner(),
-		source:       source,
-		signingKey:   testSigningKey(t),
+		policyClient:    pol,
+		dispatch:        spy.fn,
+		auditSink:       sink,
+		planner:         twoRecipePlanner(),
+		source:          source,
+		signingKey:      testSigningKey(t),
+		goalMaxAttempts: 1,
 	})
 	if err != nil {
 		t.Fatalf("assembleOrchestrate: %v", err)

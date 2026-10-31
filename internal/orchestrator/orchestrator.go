@@ -310,6 +310,9 @@ type Orchestrator struct {
 	// RMW spans a Load and a Save, so it needs this coarser guard to avoid a lost
 	// update when two sub-goals of the same goal update the shared Record at once.
 	runStoreMu sync.Mutex
+	// goalMaxAttempts is the goal-level re-plan attempt budget (ADR 065, task 179).
+	// When > 1, ConfirmAndPlan executes the bounded re-plan loop up to this limit.
+	goalMaxAttempts int
 }
 
 // Option configures an Orchestrator.
@@ -422,6 +425,13 @@ func WithAnswerer(a Answerer) Option {
 // runstore call is ever made. Mirrors WithAuditSink's optional-seam shape.
 func WithRunStore(s runstore.Store) Option {
 	return func(o *Orchestrator) { o.runStore = s }
+}
+
+// WithGoalMaxAttempts sets the goal-level re-plan attempt budget (ADR 065, task 179).
+// When maxAttempts > 1, ConfirmAndPlan iterates up to maxAttempts on terminal sub-goal failures.
+// When unset or <= 1, single-attempt behavior is preserved.
+func WithGoalMaxAttempts(n int) Option {
+	return func(o *Orchestrator) { o.goalMaxAttempts = n }
 }
 
 // New constructs an Orchestrator. planner, pol, and reporter are required.
@@ -546,9 +556,19 @@ func (o *Orchestrator) ClarifyAndReport(ctx context.Context, goal supervisor.Tas
 }
 
 // ConfirmAndPlan decomposes the goal into a plan, gates it on policy, and
-// dispatches or pauses for approval. It is the verbatim body of the original
-// Handle from planner.Plan onward (the extraction invariant).
+// dispatches or pauses for approval. When goalMaxAttempts > 1, it executes the
+// bounded re-plan loop up to goalMaxAttempts. When goalMaxAttempts <= 1, it
+// performs a single attempt (preserving existing extraction semantics).
 func (o *Orchestrator) ConfirmAndPlan(ctx context.Context, goal supervisor.Task) (PlanResult, error) {
+	maxAttempts := o.goalMaxAttempts
+	if maxAttempts <= 0 {
+		maxAttempts = 1
+	}
+	return o.ConfirmAndPlanToCompletion(ctx, goal, maxAttempts)
+}
+
+// confirmAndPlanOnce performs a single attempt of planning, policy gating, and dispatch.
+func (o *Orchestrator) confirmAndPlanOnce(ctx context.Context, goal supervisor.Task) (PlanResult, error) {
 	// Registry projection (ADR 054 §3): the actor owns its goalID's state. Intake →
 	// Planning. A nil registry is a no-op; this never gates control flow.
 	o.registry.SetState(goal.ID, StatePlanning)

@@ -83,6 +83,9 @@ func (p *StructuredPlanner) Plan(goal supervisor.Task) (Plan, error) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
+		if line == "Additional information:" || strings.HasPrefix(line, "Additional information:") {
+			break
+		}
 
 		recipeName, spec, explicit := p.splitLine(line)
 		if !explicit {

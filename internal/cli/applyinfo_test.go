@@ -188,15 +188,16 @@ func assembleApplyInfo(t *testing.T, src supervisor.MessageSource, planner orche
 	t.Helper()
 	setBaseConfigEnv(t)
 	oc, cleanup, err := assembleOrchestrate(Config{Stdout: discard(), Stderr: discard()}, assembleOverrides{
-		policyClient:  pol,
-		dispatch:      dispatch,
-		auditSink:     sink,
-		planner:       planner,
-		messageSource: src,
-		signingKey:    testSigningKey(t),
-		registry:      reg,
-		maxWorkers:    4,
-		maxGoals:      8,
+		policyClient:    pol,
+		dispatch:        dispatch,
+		auditSink:       sink,
+		planner:         planner,
+		messageSource:   src,
+		signingKey:      testSigningKey(t),
+		registry:        reg,
+		maxWorkers:      4,
+		maxGoals:        8,
+		goalMaxAttempts: 1,
 	})
 	if err != nil {
 		t.Fatalf("assembleOrchestrate: %v", err)

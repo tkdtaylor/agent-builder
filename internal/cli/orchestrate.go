@@ -347,6 +347,8 @@ type assembleOverrides struct {
 	// nil, the env-built store (AGENT_BUILDER_RUN_STORE_DIR) is used; tests inject a
 	// pre-seeded store here.
 	runStore runstore.Store
+	// goalMaxAttempts, when > 0, overrides the env-parsed goal-level attempt budget.
+	goalMaxAttempts int
 }
 
 // EnvRunStoreDir configures the on-disk directory for the durable run journal
@@ -355,9 +357,13 @@ type assembleOverrides struct {
 // durable journaling (byte-for-byte pre-task behavior).
 const EnvRunStoreDir = "AGENT_BUILDER_RUN_STORE_DIR"
 
+// runOrchestrateOverrides allows tests of runOrchestrate to inject collaborators
+// (such as a stub PolicyClient) without launching an out-of-process daemon.
+var runOrchestrateOverrides assembleOverrides
+
 // runOrchestrate is the CLI dispatch for the orchestrate subcommand. It parses
 // flags, assembles the orchestrator stack from the environment, and drives the
-// goal-intake → Handle/Resume loop. The SEC-003 worker-signing-key check fires
+// goal-intake -> Handle/Resume loop. The SEC-003 worker-signing-key check fires
 // inside assembleOrchestrate before any goal is read.
 func runOrchestrate(config Config, args []string) int {
 	flags := newFlagSet("orchestrate", config.Stderr)
@@ -374,13 +380,15 @@ func runOrchestrate(config Config, args []string) int {
 
 	// Task 157: one top-level context governs the whole control plane. It is threaded
 	// into the Telegram inbound adapter at assembly (via assembleOverrides.ctx) AND handed
-	// to runControlLoop below — the SAME context on both sides, so a cancel tears the
+	// to runControlLoop below: the SAME context on both sides, so a cancel tears the
 	// adapter's internal re-poll loop and the control loop down together. defer cancel()
 	// releases the adapter's poll goroutine on every exit path.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	oc, cleanup, err := assembleOrchestrate(config, assembleOverrides{ctx: ctx})
+	ov := runOrchestrateOverrides
+	ov.ctx = ctx
+	oc, cleanup, err := assembleOrchestrate(config, ov)
 	if err != nil {
 		// SEC-003 fail-closed: a missing worker signing key (or any assembly error)
 		// exits non-zero BEFORE the goal-intake loop is ever entered.
@@ -589,9 +597,13 @@ func assembleOrchestrate(config Config, ov assembleOverrides) (orchestrateConfig
 	// Goal-level re-plan budget (ADR 065, task 169). Unlike the lenient concurrency
 	// bounds (envInt), a malformed value here is a fail-fast errUsageConfig error,
 	// mirroring the strict integer parse for AGENT_BUILDER_MAX_ATTEMPTS.
-	goalMaxAttempts, gmaErr := parseGoalMaxAttempts(getenv)
-	if gmaErr != nil {
-		return orchestrateConfig{}, noop, gmaErr
+	goalMaxAttempts := ov.goalMaxAttempts
+	if goalMaxAttempts <= 0 {
+		var gmaErr error
+		goalMaxAttempts, gmaErr = parseGoalMaxAttempts(getenv)
+		if gmaErr != nil {
+			return orchestrateConfig{}, noop, gmaErr
+		}
 	}
 
 	// Sub-goal approval-wait timeout (ADR 065, task 171). Lenient: a malformed value
@@ -673,6 +685,7 @@ func assembleOrchestrate(config Config, ov assembleOverrides) (orchestrateConfig
 		// complexity via the single-shot Completer.
 		orchestrator.WithGoalAnalyzer(goalAnalyzerFromEnv(getenv, llmResolver, llmInvoke)),
 		orchestrator.WithAnswerer(cliAnswerer{}),
+		orchestrator.WithGoalMaxAttempts(goalMaxAttempts),
 	)
 
 	// Inbound message seam (ADR 054 §2). Precedence: an explicit typed MessageSource

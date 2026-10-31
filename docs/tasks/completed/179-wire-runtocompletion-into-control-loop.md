@@ -2,7 +2,7 @@
 
 **Project:** agent-builder
 **Created:** 2026-10-31
-**Status:** ready
+**Status:** completed
 
 ## Goal
 
@@ -37,11 +37,11 @@ Task 169 implemented `Orchestrator.RunToCompletion(ctx, goal, maxAttempts)` (`in
 
 ## Acceptance criteria
 
-- [ ] [REQ-179-01] TC-179-01: `ConfirmAndPlanToCompletion` re-plans on terminal sub-goal failure, persists `Attempt` in `RunStore`, and does not retry when paused in `StateAwaitingApproval`.
-- [ ] [REQ-179-02] TC-179-02: Live `runControlLoop` (`orchestrate`) with `AGENT_BUILDER_GOAL_MAX_ATTEMPTS=2` retries a failing worker on attempt 1 and succeeds on attempt 2.
-- [ ] [REQ-179-03] TC-179-03: Live `runControlLoop` with `AGENT_BUILDER_GOAL_MAX_ATTEMPTS=2` where both attempts fail emits the `needs-human` escalation report once and records `Attempt == 2` in `RunStore`.
-- [ ] [REQ-179-04] TC-179-04: `AGENT_BUILDER_GOAL_MAX_ATTEMPTS=1` runs exactly one attempt and does not re-plan on failure.
-- [ ] [REQ-179-05] TC-179-05: `make check` passes.
+- [x] [REQ-179-01] TC-179-01: `ConfirmAndPlanToCompletion` re-plans on terminal sub-goal failure, persists `Attempt` in `RunStore`, and does not retry when paused in `StateAwaitingApproval`.
+- [x] [REQ-179-02] TC-179-02: Live `runControlLoop` (`orchestrate`) with `AGENT_BUILDER_GOAL_MAX_ATTEMPTS=2` retries a failing worker on attempt 1 and succeeds on attempt 2.
+- [x] [REQ-179-03] TC-179-03: Live `runControlLoop` with `AGENT_BUILDER_GOAL_MAX_ATTEMPTS=2` where both attempts fail emits the `needs-human` escalation report once and records `Attempt == 2` in `RunStore`.
+- [x] [REQ-179-04] TC-179-04: `AGENT_BUILDER_GOAL_MAX_ATTEMPTS=1` runs exactly one attempt and does not re-plan on failure.
+- [x] [REQ-179-05] TC-179-05: `make check` passes.
 
 ## Verification plan
 
