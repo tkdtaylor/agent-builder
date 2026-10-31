@@ -171,8 +171,7 @@ func TestTC084_02_DeleteBypassTamperDetected(t *testing.T) {
 		"residue_summary":  "unexpected residue",
 		"deletion_hash":    "abc123",
 	})
-	// task 173: PlanStore.Get is now read-gated, so Resume's plan read calls validate_read.
-	stub.setResponse("validate_read", map[string]any{"allow": true, "content_redacted": ""})
+	stub.setResponse("validate_read", map[string]any{"allow": true, "content_redacted": "ok"})
 
 	store, mgErr := orchestrator.NewMemoryGuardPlanStoreWithRunner(
 		"/stub/mg", "agent-builder/orchestrator", t.TempDir(), stub,
@@ -196,7 +195,7 @@ func TestTC084_02_DeleteBypassTamperDetected(t *testing.T) {
 		t.Fatalf("TC-084-02: Handle: unexpected error: %v", err)
 	}
 
-	// Now Resume — verify_delete fires and returns tamper.
+	// Now Resume: verify_delete fires and returns tamper.
 	_, err := o.Resume(context.Background(), orchestrator.Approval{
 		From: "operator", To: "orchestrator", GoalID: "g2", Approved: true,
 	})
@@ -309,8 +308,7 @@ func TestTC084_05_TamperHaltsAndEmitsAuditEvent(t *testing.T) {
 		"residue_summary":  "injected",
 		"deletion_hash":    "deadbeef",
 	})
-	// task 173: Resume's plan read is now read-gated (validate_read).
-	stub.setResponse("validate_read", map[string]any{"allow": true, "content_redacted": ""})
+	stub.setResponse("validate_read", map[string]any{"allow": true, "content_redacted": "ok"})
 
 	store, mgErr := orchestrator.NewMemoryGuardPlanStoreWithRunner(
 		"/stub/mg", "agent-builder/orchestrator", t.TempDir(), stub,

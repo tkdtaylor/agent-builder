@@ -182,7 +182,7 @@ func (s *DurableStore[P]) Put(key string, value P) error {
 	if err != nil {
 		return fmt.Errorf("memoryguard durable: serialise value for key %q: %w", key, err)
 	}
-	storedID, err := s.client.ValidateWrite(string(entryJSON), s.identity)
+	storedID, err := s.client.ValidateWrite(key+"\n"+string(entryJSON), s.identity)
 	if err != nil {
 		return fmt.Errorf("memoryguard durable: write-gate for key %q: %w", key, err)
 	}
@@ -292,6 +292,14 @@ func (s *DurableStore[P]) Compact() error {
 	}
 	if terr := os.Truncate(s.journalPath(), 0); terr != nil && !os.IsNotExist(terr) {
 		return fmt.Errorf("memoryguard durable: truncate journal after compact: %w", terr)
+	}
+	return nil
+}
+
+// Close closes the underlying client if it implements io.Closer.
+func (s *DurableStore[P]) Close() error {
+	if s.client != nil {
+		return s.client.Close()
 	}
 	return nil
 }

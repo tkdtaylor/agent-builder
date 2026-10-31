@@ -99,9 +99,9 @@ func TestTC084_01_ValidateWrite_Success(t *testing.T) {
 	if !strings.Contains(entry, "test-goal") {
 		t.Errorf("TC-084-01: IPC entry must contain plan JSON, got %q", entry)
 	}
-	identity, _ := call.req["identity"].(string)
-	if identity != "agent-builder/test" {
-		t.Errorf("TC-084-01: IPC identity: want %q, got %q", "agent-builder/test", identity)
+	idObj, _ := call.req["identity"].(map[string]any)
+	if idObj["spiffe_id"] != "spiffe://agent-builder.local/agent-builder/test" || idObj["trust_tier"] != "attested" {
+		t.Errorf("TC-084-01: IPC identity: want spiffe://agent-builder.local/agent-builder/test attested, got %v", call.req["identity"])
 	}
 }
 

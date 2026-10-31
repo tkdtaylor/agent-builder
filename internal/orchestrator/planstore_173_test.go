@@ -12,7 +12,7 @@ import (
 
 func mg173Allow(stub *mgStubRunner) {
 	stub.setResponse("validate_write", map[string]any{"allow": true, "stored_id": "sid"})
-	stub.setResponse("validate_read", map[string]any{"allow": true, "content_redacted": ""})
+	stub.setResponse("validate_read", map[string]any{"allow": true, "content_redacted": "ok"})
 	stub.setResponse("verify_delete", map[string]any{"confirmed": true, "residue_detected": false})
 }
 
@@ -45,7 +45,7 @@ func TestTC173_02_GetFailsClosedOnDenial(t *testing.T) {
 	}
 	plan, ok := store.Get("g1")
 	if ok {
-		t.Fatalf("Get on denied read = (%+v, true), want (Plan{}, false) — a denied read must never leak the plan", plan)
+		t.Fatalf("Get on denied read = (%+v, true), want (Plan{}, false): a denied read must never leak the plan", plan)
 	}
 	if plan.GoalID != "" || plan.Goal != "" {
 		t.Errorf("Get returned a non-zero plan %+v on denial", plan)
@@ -89,7 +89,7 @@ func TestTC173_05_CrossRestartDurability(t *testing.T) {
 	}
 	got, ok := store2.Get("g1")
 	if !ok {
-		t.Fatal("store2.Get(g1) not found — plan must survive reconstruction")
+		t.Fatal("store2.Get(g1) not found: plan must survive reconstruction")
 	}
 	if got.GoalID != want.GoalID || got.Goal != want.Goal || len(got.SubGoals) != 1 || got.SubGoals[0].Task.ID != "g1-0" {
 		t.Fatalf("store2.Get(g1) = %+v, want %+v (field-for-field durable)", got, want)

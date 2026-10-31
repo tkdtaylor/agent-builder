@@ -2,7 +2,7 @@
 
 **Project:** agent-builder
 **Created:** 2026-10-31
-**Status:** ready
+**Status:** completed
 
 ## Goal
 
@@ -46,11 +46,11 @@ Fix three contract mismatches between `internal/memoryguard` and the real `memor
 
 ## Acceptance criteria
 
-- [ ] [REQ-181-01] TC-181-01: `ValidateWrite` and `ValidateRead` emit `"identity":{"spiffe_id":"spiffe://agent-builder.local/orchestrator","trust_tier":"attested"}` on the wire.
-- [ ] [REQ-181-02] TC-181-02: `ValidateWrite` returns `ErrWriteDenied` when `state == "quarantine"`.
-- [ ] [REQ-181-03] TC-181-03: `ValidateRead` and `DurableStore.Get` return `ErrReadGateDenied` when `content_redacted` is explicitly `""`.
-- [ ] [REQ-181-04] TC-181-04: `DurableStore` round-trips `Put`, `Get`, and `Delete` against a real Unix socket server (and against the real `/home/kevin/Code/Public/memory-guard/memory-guard` binary if present), enforcing identity isolation across distinct identities.
-- [ ] [REQ-181-05] TC-181-05: `make fitness-memoryguard-isolation` (F-012) and `make check` pass.
+- [x] [REQ-181-01] TC-181-01: `ValidateWrite` and `ValidateRead` emit `"identity":{"spiffe_id":"spiffe://agent-builder.local/orchestrator","trust_tier":"attested"}` on the wire.
+- [x] [REQ-181-02] TC-181-02: `ValidateWrite` returns `ErrWriteDenied` when `state == "quarantine"`.
+- [x] [REQ-181-03] TC-181-03: `ValidateRead` and `DurableStore.Get` return `ErrReadGateDenied` when `content_redacted` is explicitly `""`.
+- [x] [REQ-181-04] TC-181-04: `DurableStore` round-trips `Put`, `Get`, and `Delete` against a real Unix socket server (and against the real `/home/kevin/Code/Public/memory-guard/memory-guard` binary if present), enforcing identity isolation across distinct identities.
+- [x] [REQ-181-05] TC-181-05: `make fitness-memoryguard-isolation` (F-012) and `make check` pass.
 
 ## Verification plan
 
