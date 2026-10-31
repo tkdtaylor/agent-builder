@@ -16,9 +16,7 @@ autonomy is bounded by machine-checkable verification and two human gates (appro
 plan, review the result) rather than by trust. Part of the
 [Secure Agent Ecosystem](#the-building-blocks), Apache-2.0 licensed.
 
-> **Status.** The one path that runs unattended today is autonomous coding — the first
-> reference build. The general front door (`orchestrate`, `ask`) works locally; a Telegram
-> channel, cross-session memory, and non-coding execution are still on the roadmap.
+> **Status.** Autonomous coding is the reference build, joined by the `general-task` non-coding artifact recipe, durable cross-session memory (`RunStore` and `memory-guard`-backed `PlanStore`), and the `daemon` background scheduler. The general front door (`orchestrate`, `ask`, `daemon`) runs locally; an end-to-end Telegram integration and dynamic external skill loading remain on the roadmap.
 
 ## Contents
 
@@ -100,24 +98,19 @@ framework. agent-builder composes these over their published contracts — each 
 | [armor](https://github.com/tkdtaylor/armor) | LLM-guard on the web-ingestion + tool-call path — injection / jailbreak / exfil detection | ✅ fail-closed ingestion guard |
 | [dep-scan](https://github.com/tkdtaylor/dep-scan) | Supply-chain CVE scan of dependencies | ✅ blocking step in the gate |
 | [code-scanner](https://github.com/tkdtaylor/code-scanner) | Malware scan of code and skills before they run | ✅ blocking step in the gate |
-| [memory-guard](https://github.com/tkdtaylor/memory-guard) | Memory-I/O gate against poisoning | ◻️ targeted, not yet composed |
-| [agent-mesh](https://github.com/tkdtaylor/agent-mesh) | Signed inter-agent envelopes with replay prevention | ◻️ targeted, not yet composed |
+| [memory-guard](https://github.com/tkdtaylor/memory-guard) | Memory-I/O gate against poisoning | ✅ durable PlanStore (read/write/delete gate) |
+| [agent-mesh](https://github.com/tkdtaylor/agent-mesh) | Signed inter-agent envelopes with replay prevention | ✅ wire-compatible envelope signing/verification |
 
 The [roadmap](docs/plans/roadmap.md) is the source of truth for exactly what is wired and
 at what verification level.
 
 ## Running it
 
-Three entry points, from simplest to most capable:
+Four entry points, from simplest to most capable:
 
-**`ask` — a single-shot answer.** No worktree, no gate, no branch. This is the
-[quick start](#quick-start) above.
+**`ask`: single-shot answer.** No worktree, no gate, no branch. This is the [quick start](#quick-start) above.
 
-**`orchestrate` — the general goal-intake front door.** Reads goals from a channel,
-decomposes each into a plan, gates the plan and every worker on a policy decision, and
-dispatches one worker per approved sub-goal — reporting back over the same channel. The
-supported channel today is local stdin; a Telegram channel is wired but not yet tested
-end-to-end. One message per line:
+**`orchestrate`: general goal-intake front door.** Reads goals from a channel, decomposes each into a plan, gates the plan and every worker on a policy decision, and dispatches one worker per approved sub-goal, reporting back over the same channel. Supported channels include local stdin and Telegram. One message per line:
 
 ```
 build a CLI that prints the current git branch
@@ -126,19 +119,40 @@ confirm goal-1             # approve a plan awaiting operator approval
 cancel goal-1              # cancel a goal
 ```
 
-**`run` — one unattended coding task.** Picks one ready task from a target repo, sandboxes
-it, runs a Claude executor, passes it through the verification gate, and opens a PR on
-success (escalates on fail). You review and merge, then run again for the next task.
+**`daemon`: long-lived background scheduler and control plane.** Runs `orchestrate` continuously in the background, acquiring a single-instance lock file (`AGENT_BUILDER_DAEMON_LOCK`). It rehydrates in-flight runs at startup via `AGENT_BUILDER_RUN_STORE_DIR`, backs durable plans via `AGENT_BUILDER_PLAN_STORE_DIR`, and executes scheduled goals declared in `AGENT_BUILDER_SCHEDULE_PATH` (interval or daily schedules) through the unified intake channel without parallel dispatch drift.
 
-Both `orchestrate` and `run` need the operator prerequisites — rootless Podman + a runtime,
-the gate toolchain, `git`/`gh` authenticated, and a brain credential (none needed for a
-local-only registry, see [Running it offline](#running-it-offline)) plus environment
-configuration. The **[operator guide](docs/operating.md)** walks through setup end to end;
-[configuration.md](docs/spec/configuration.md) is the exhaustive environment reference.
+**`run`: one unattended coding task.** Picks one ready task from a target repo, sandboxes it, runs a composed executor (Claude, Antigravity, or Ollama), passes it through the verification gate, and opens a PR on success (escalates on fail). You review and merge, then run again for the next task.
 
-Other subcommands: `agent-builder version`, `agent-builder verify <repo>` (run just the
-gate against a checkout), `agent-builder verify-checkpoint` (verify a signed audit
-checkpoint).
+Both `orchestrate` and `run` need the operator prerequisites: rootless Podman plus a runtime, the gate toolchain, `git`/`gh` authenticated, and a brain credential (none needed for a local-only registry, see [Running it offline](#running-it-offline)) plus environment configuration. The **[operator guide](docs/operating.md)** walks through setup end to end; [configuration.md](docs/spec/configuration.md) is the exhaustive environment reference.
+
+Other subcommands: `agent-builder daemon`, `agent-builder version`, `agent-builder verify <repo>` (run just the gate against a checkout), and `agent-builder verify-checkpoint` (verify a signed audit checkpoint).
+
+### Built-in recipes and skills
+
+Governed skills in `internal/skill` select execution recipes in `internal/recipe` per sub-goal:
+
+- `coding-agent`: autonomous repository implementation verified by the full machine-checkable gate and published via branch/PR.
+- `docs-fix`: focused documentation updates and drift corrections verified with documentation validation.
+- `agent-builder-worker`: internal worker tasks running across subsystem boundaries.
+- `general-task`: non-coding artifact tasks powered by `CompleterExecutor`, verified by `OutputArtifactGate` (requiring non-empty output artifacts at `0600`), and published through `ArtifactResultSink` without git or GitHub dependencies.
+
+### General-purpose agent capabilities
+
+Tasks 168 through 183 completed foundational general-purpose capabilities:
+
+- Durable run journal (`RunStore`, `internal/runstore`) persisting goal, plan, attempt states, and pending approvals across restarts.
+- Sustained autonomy retry loop (`RunToCompletion`) with bounded retry budgets folding terminal sub-goal failure feedback into subsequent attempts.
+- Durable cross-session memory (`internal/memoryguard` `DurableStore` and `PlanStore`) backed by read, write, and delete gates.
+- Always-on background daemon (`agent-builder daemon`) and interval/daily job scheduling (`AGENT_BUILDER_SCHEDULE_PATH`).
+- Governed skill registry (`internal/skill`) selecting recipes by capability.
+- Non-coding task execution via the `general-task` recipe and `CompleterExecutor`.
+
+Future extensions remaining on the forward roadmap:
+
+- Dynamic external skill file loading from disk or repository packages.
+- Multi-turn non-coding tool loops and autonomous skill authoring.
+- Multi-channel notification routing and broader live Telegram verification.
+
 
 ## Running it offline
 
@@ -192,10 +206,7 @@ serve`, then:
 go run ./cmd/agent-builder ask --entry local-ollama "what does the verification gate check?"
 ```
 
-`orchestrate` also works offline, but only with `AGENT_BUILDER_PLANNER=llm` **and** an
-Ollama-native entry. Cloud harnesses fail closed on single-shot planning
-(`ErrSingleShotUnsupported`), so a cloud-only registry halts decomposition rather than
-producing a degenerate plan.
+`orchestrate` also works offline with `AGENT_BUILDER_PLANNER=llm` using an Ollama-native entry. Online, both `claude-cli` (`claude -p`) and `antigravity-cli` (`agy --print`) support single-shot `Completer` planning and answers alongside `ollama-native`; unsupported or deprecated harnesses (`codex-cli`, `gemini-cli`) fail closed with `ErrSingleShotUnsupported`.
 
 ### The offline dev loop
 

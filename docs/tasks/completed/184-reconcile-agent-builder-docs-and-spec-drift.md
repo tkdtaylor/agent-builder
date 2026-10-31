@@ -2,7 +2,7 @@
 
 **Project:** agent-builder
 **Created:** 2026-10-31
-**Status:** ready
+**Status:** completed
 
 ## Goal
 
@@ -40,10 +40,10 @@ Our ecosystem review identified six concrete documentation drift items in `agent
 
 ## Acceptance criteria
 
-- [ ] [REQ-184-01] TC-184-01: `README.md` documents `memory-guard` composition, `daemon`, `general-task`, and cloud `Completer` support.
-- [ ] [REQ-184-02] TC-184-02: `docs/spec/SPEC.md` lists fitness functions through F-016 and current system summary.
-- [ ] [REQ-184-03] TC-184-03: `docs/plans/roadmap.md` records the general-agent and ecosystem seam tasks through 184 as completed.
-- [ ] [REQ-184-04] TC-184-04: `make check` passes.
+- [x] [REQ-184-01] TC-184-01: `README.md` documents `memory-guard` composition, `daemon`, `general-task`, and cloud `Completer` support.
+- [x] [REQ-184-02] TC-184-02: `docs/spec/SPEC.md` lists fitness functions through F-016 and current system summary.
+- [x] [REQ-184-03] TC-184-03: `docs/plans/roadmap.md` records the general-agent and ecosystem seam tasks through 184 as completed.
+- [x] [REQ-184-04] TC-184-04: `make check` passes.
 
 ## Verification plan
 

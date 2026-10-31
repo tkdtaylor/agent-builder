@@ -53,11 +53,9 @@ path. Apache-2.0 licensed, part of the Secure Agent Ecosystem.
 **`agy`/Antigravity** — the latter the multi-model successor to the **`gemini` CLI, which
 was deprecated 2026-06-18** (`gemini` is not a live brain; `agy` replaced it).
 
-**Known missing / not-yet-built** (the forward path, not present capability): persistent
-cross-session memory; an always-on heartbeat/daemon; a general self-extending skill
-system; the **composed-brain-as-general-executor** — a non-coding execution path for the
-cloud brains (today only the Ollama-native single-shot `Completer` answers without editing
-a repo); broader multi-LLM routing; and the secure skill-writing loop.
+**Built capabilities through Task 183:** durable run journal (`internal/runstore`), sustained-autonomy retry loop (`RunToCompletion`), durable read/write/delete-gated memory and plan store (`internal/memoryguard`, `DurableStore`, `PlanStore`), background daemon and scheduler (`daemon`, `AGENT_BUILDER_SCHEDULE_PATH`), governed skill registry (`internal/skill`), and general non-coding execution (`general-task` recipe with `CompleterExecutor`).
+
+**Known missing / forward roadmap:** dynamic external skill file loading, multi-turn non-coding tool loops, autonomous skill-writing loop, and multi-channel notification routing.
 
 **Origin (historical — don't reintroduce as the live purpose).** agent-builder began
 as the agent meant to *build* the blocks and bootstrapped exec-sandbox (built on rented
@@ -69,17 +67,21 @@ blocks" as the current mission.
 ## Project structure
 
 ```
-cmd/          ← entrypoints (main packages) — cmd/agent-builder
+cmd/          ← entrypoints: cmd/agent-builder (ask, run, orchestrate, daemon, verify, verify-checkpoint)
 internal/     ← code outputs (orchestrator packages; not importable externally)
-examples/     ← reference clients / liftable examples that consume published contracts (e.g. the Telegram operator CLI, examples/agent-cli); one-way dependency into internal/envelope, never imported by the orchestrator (ADR 062)
+  runstore/       durable run journal (goal, plan, attempt states, pending approvals; F-015)
+  skill/          governed skill registry and goal-to-recipe selection seam (F-016)
+  recipe/         execution recipes (coding-agent, docs-fix, agentbuilderworker, generaltask)
+    generaltask/  non-coding artifact recipe (CompleterExecutor, OutputArtifactGate, ArtifactResultSink)
+examples/     ← reference clients consuming published contracts (e.g. Telegram operator CLI, examples/agent-cli)
 artifacts/    ← non-code outputs (rendered diagrams, exports, schemas)
-docs/         ← spec + planning + history (the source-of-truth side)
-  spec/           authoritative current-state snapshot — SPEC.md, behaviors, architecture, data-model, interfaces, configuration
+docs/         ← spec, planning, and task history (source-of-truth side)
+  spec/           authoritative current-state snapshot (SPEC.md, behaviors, architecture, data-model, interfaces, configuration, fitness-functions)
   architecture/   narrative overview, diagrams.md, ADRs, tech stack
   plans/          roadmap, sprints
-  tasks/          active, backlog, completed task files
-    test-specs/   TDD specs — always written before implementation
-  agent-rules.md  process rules + project retros (the growing log of lessons)
+  tasks/          active, backlog, and completed task files
+    test-specs/   TDD specs (always written before implementation)
+  agent-rules.md  process rules and project retros (growing log of lessons)
   operating.md    operator runbook (how to run the orchestrator against a target)
 ```
 
@@ -142,7 +144,31 @@ still uses the older "builds the blocks" framing:
   to rotate. `dep-scan`/`code-scanner` gate code that could read tokens off disk;
   `armor` guards the web-ingestion + tool-call path.
 
+## Fitness functions
+
+Fitness functions are executable architectural invariants checked continuously via `make fitness` and `make check`. Detailed specs and commands live in [docs/spec/fitness-functions.md](docs/spec/fitness-functions.md):
+
+| ID | Rule | Asserts | Check command |
+|----|------|---------|---------------|
+| F-001 | No Docker dev-environment references | Working-tree scan reports no forbidden Docker dev-environment references | `make fitness-no-docker` |
+| F-002 | Verification gate has no scanner bypass route | Production source exposes no `--no-verify` or scanner skip bypass | `make fitness-gate-blocking` |
+| F-003 | Supervisor import graph has no executor/LLM/web-fetch dependency | `internal/supervisor` has no executor, LLM, or web-fetch dependencies | `make fitness-supervisor-isolation` |
+| F-004 | Default run pipeline has no sandbox-runtime dependency | `internal/runtime` does not import `sandboxruntime` | `make fitness-no-srt` |
+| F-005 | `internal/audit` and supervisor wiring have no executor/LLM/web-fetch or audit-trail Go module imports | `internal/audit` reaches audit-trail over `os/exec` only | `make fitness-audit-isolation` |
+| F-006 | `internal/policy` is a leaf and `internal/runtime` reaches policy-engine only over IPC | `internal/policy` has no internal imports; runtime uses IPC | `make fitness-policy-isolation` |
+| F-007 | `internal/envelope` is a pure leaf and absent from `internal/supervisor` dependency graph | `internal/envelope` uses stdlib/crypto only and is absent from supervisor | `make fitness-envelope-isolation` |
+| F-008 | Default run pipeline wires exec-sandbox block backend | `internal/runtime` wires `internal/sandbox/execsandbox` | `make fitness-exec-sandbox-default` |
+| F-009 | Mermaid diagrams render on GitHub | Markdown files contain no GitHub Mermaid render hazards | `make fitness-diagrams-render` |
+| F-010 | `internal/orchestrator` has no direct import of `internal/executor` | Orchestrator dispatches workers through runtime without direct executor import | `make fitness-orchestrator-no-executor` |
+| F-011 | `internal/channel/worker` transport adapter is an isolated leaf | Directly imports only envelope, supervisor, and audit internal packages | `make fitness-worker-transport-isolation` |
+| F-012 | `internal/memoryguard` is a leaf | Transitive dependency graph contains only stdlib imports | `make fitness-memoryguard-isolation` |
+| F-013 | No registered recipe targets agent-builder own-repo as a result sink | Recipe source does not declare own-repo as publish destination | `make fitness-no-self-repo-sink` |
+| F-014 | `internal/orchestrator/planner` has no direct import of `internal/executor` | LLM planner reaches model through router seams, never direct executor import | `make fitness-llm-planner-no-executor` |
+| F-015 | `internal/runstore` durable run journal is a leaf | Transitive dependency graph contains only stdlib imports | `make fitness-runstore-isolation` |
+| F-016 | `internal/skill` general skill-system seam is a leaf | Transitive dependency graph contains only stdlib imports | `make fitness-skill-isolation` |
+
 ## Design principles
+
 
 This project follows **Unix philosophy** as its default design approach — favoring
 **composability over monolithic design**. Complex behavior should emerge from

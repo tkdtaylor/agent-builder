@@ -1,14 +1,33 @@
 # agent-builder — Authoritative Spec
 
 **Project:** agent-builder
-**Last updated:** 2026-07-01 (drift audit — Fitness list completed to F-001…F-014; prior: 2026-06-30 goal-alignment — general-agent framing, agy as 3rd brain, gemini deprecated)
+**Last updated:** 2026-10-31 (task 184: drift audit - Fitness list completed through F-016; system summary and project structure updated with daemon, runstore, skill, and generaltask)
 **Status:** Phase 1 implementation snapshot. The core Gate, loop, supervisor lifecycle, CLI, containment launcher contracts, the rootless **Podman** execution-box `sandbox.Runner` adapter, ingestion/armor harness seams, and branch/PR artifact publication are implemented as described here. The Phase 1 Podman containment swap (ADR 021) **removed** the rented `@anthropic-ai/sandbox-runtime` (`srt`) backend from the `agent-builder run` pipeline; `srt` is historical for the run path, not a pending runtime, and `AGENT_BUILDER_SANDBOX_RUNTIME` now errors loudly when set. Phase 0 and Phase 1 end-to-end acceptance are recorded at fake-provider L5 by the Task 032 and Task 037 harnesses; live Podman, the `runsc` runtime, real Claude, and real PR publication remain pending L6/operator evidence where local tooling is unavailable.
 
 > Authoritative design source: `autonomous-builder.md`. This SPEC is the in-repo snapshot; where they disagree, reconcile in the same change.
 
 ## System summary
 
-agent-builder is a **security-first general autonomous agent** (the Secure Agent Ecosystem's OpenClaw/Hermes equivalent): it runs a composed reasoning brain inside the security envelope (exec-sandbox, vault, policy-engine, audit-trail, armor), routes across multiple LLMs, and returns results over the channel. Its **first reference build — and what the current implementation realizes — is a secure autonomous coding agent**, run unattended against a target repository. In that Phase 1 implementation it can read ready task metadata, route one task through the pluggable `(harness, model) → branch` executor seam (Claude CLI, Antigravity/`agy`, and native Ollama harnesses, selected by the capability/cost router — ADR 043), run the attempt through the repo-owned rootless Podman execution-box-backed containment wiring (no longer the rented `srt` backend), verify the result with the machine-checkable Gate, publish the verified non-empty branch as a PR artifact through the git/GitHub CLI publisher seam, record run evidence, and escalate exhausted attempts through the constrained task-status writer. A general conversational goal-intake front door (`orchestrate`) is also implemented (clarify → plan → approval → policy-gated dispatch → result over the channel).
+agent-builder is a **security-first general autonomous agent** (the Secure Agent Ecosystem's OpenClaw/Hermes equivalent): it runs a composed reasoning brain inside the security envelope (exec-sandbox, vault, policy-engine, audit-trail, armor), routes across multiple LLMs, and returns results over the channel. Its **first reference build is a secure autonomous coding agent**, run unattended against a target repository. The system also includes an always-on background scheduler (`daemon`), a durable crash-safe run journal (`internal/runstore`), a governed skill registry (`internal/skill`), and a non-coding artifact task recipe (`internal/recipe/generaltask`) running over the `CompleterExecutor` seam with `OutputArtifactGate` and `ArtifactResultSink`. The general conversational goal-intake front door (`orchestrate`) coordinates intake, planning, approval gates, policy-gated dispatch, and channel reporting.
+
+## Project structure
+
+```
+cmd/          ← entrypoints: cmd/agent-builder (ask, run, orchestrate, daemon, verify, verify-checkpoint)
+internal/     ← internal packages (not importable externally)
+  runstore/       durable run journal (goal, plan, attempt states, pending approvals; F-015)
+  skill/          governed skill registry and goal-to-recipe selection seam (F-016)
+  recipe/         execution recipes (coding-agent, docs-fix, agentbuilderworker, generaltask)
+    generaltask/  non-coding artifact recipe (CompleterExecutor, OutputArtifactGate, ArtifactResultSink)
+examples/     ← reference clients consuming published contracts (Telegram operator CLI, examples/agent-cli)
+artifacts/    ← non-code outputs (rendered diagrams, exports, schemas)
+docs/         ← spec, planning, and task history (source-of-truth side)
+  spec/           authoritative current-state snapshot
+  architecture/   narrative overview, diagrams.md, ADRs, tech stack
+  plans/          roadmap, sprints
+  tasks/          active, backlog, and completed task files
+```
+
 
 ## Spec index
 
@@ -47,5 +66,7 @@ agent-builder is a **security-first general autonomous agent** (the Secure Agent
 - **F-012 — memoryguard IPC adapter is a leaf:** implemented by `make fitness-memoryguard-isolation`; `internal/memoryguard`'s transitive dependency graph contains no `agent-builder/internal/` path other than itself (only stdlib — ADR 049 §1).
 - **F-013 — no recipe targets the agent-builder own-repo as a result sink:** implemented by `make fitness-no-self-repo-sink`; no registered recipe source declares `github.com/tkdtaylor/agent-builder` as a result sink / publish target (the static half of the self-repo bright line — ADR 050 §2 / ADR 042; the runtime half is the orchestrator's `spawn-worker` deny).
 - **F-014 — LLM planner authors no code (no direct executor import):** implemented by `make fitness-llm-planner-no-executor`; `internal/orchestrator/planner`'s own direct imports contain no `internal/executor` (the model is reached only through the router/registry path — `internal/router` imports `internal/executor` transitively — via the narrow `ExecutorResolver`/`Invoker` seams; ADR 046 §6). The same direct-import bright line as F-010, extended to the LLM-backed `Planner` concrete.
+- **F-015 - runstore is a leaf:** implemented by `make fitness-runstore-isolation`; `internal/runstore` imports no other `agent-builder/internal` packages (only stdlib - ADR 065).
+- **F-016 - skill system is a leaf:** implemented by `make fitness-skill-isolation`; `internal/skill` imports no other `agent-builder/internal` packages (only stdlib - ADR 066).
 
 See [fitness-functions.md](fitness-functions.md) for executable rule definitions and commands.

@@ -1,9 +1,10 @@
 # Roadmap
 
 **Project:** agent-builder
-**Last updated:** 2026-06-30 (goal-alignment — north star + general-agent forward arc)
+**Last updated:** 2026-10-31 (task 184: completed Tasks 164-184 general agent and ecosystem slices, memory-guard and agent-mesh adopted)
 
 ## North star
+
 
 agent-builder is a **security-first general autonomous agent** — the Secure Agent Ecosystem's equivalent of OpenClaw / Hermes: persistent, extensible, self-improving, multi-LLM. It runs a **composed brain** (Claude Code first) inside the security envelope and owns the gateway, the multi-LLM router (the three brains are **local ollama**, **Claude**, and **`agy`/Antigravity** — the latter the successor to the `gemini` CLI, deprecated 2026-06-18), skills/memory governance, and security. **Coding is the first reference build, not the definition** — contributing to a repo and starting a project are skills among many. Self-improvement is **secure skill-writing**, never trusted-core self-modification; results and escalations return over the channel (CLI now, Telegram next) behind two human gates.
 
@@ -48,14 +49,17 @@ This table is the single source of truth for *what agent-builder already consume
 | **vault** | shipped (v1 complete) | **✅ Adopted (L5)** — `internal/vault` client+lifecycle, `VaultSecretSource`, `sandbox.Request.Wiring` → exec-sandbox proxy mode; opt-in via `AGENT_BUILDER_VAULT_BIN`; brokers **git/GitHub tokens** (provider/Claude token deferred pending feasibility probe TC-066-07). ⏳ L6 in-box brokering capstone (TC-066-05/06) operator-pending — needs real creds | ADR 036; tasks 064–066 (merged 2026-06-19; client put/resolve proven live vs real vault daemon) |
 | **policy-engine** | shipped (through block task 007, published remote, green gate) | **✅ Adopted (L5)** — host-side fail-closed `decide` gate: `internal/runtime` starts `policy-engine serve` as a Unix-socket daemon and calls AuthZEN `decide` after vault resolution and **before** `sandboxBox.Create`; `deny`/`require_approval` → needs-human (box never starts), `allow` applies `tier_select` + raise-only `vault_injection_floor` obligations. `internal/policy` is a stdlib-only leaf reached IPC-only (F-006 fitness). Opt-in via `AGENT_BUILDER_POLICY_BIN`; unset = no gate. ⏳ live decide-gate against the real binary is operator-gated (`AGENT_BUILDER_LIVE_POLICY=1`). ⚠️ The `RetryPolicy`/escalation-policy code in `internal/loop` (task 013) is the agent-loop retry policy and is **unrelated** to the policy-engine block. | ADR 038; tasks 070–074 (decision, decide client, daemon lifecycle + decide-gate, require_approval/audit_emit obligations, F-006 isolation fitness) — all ✅ verified |
 | **armor** | shipped (LLM-guard block) | **✅ Adopted** — fail-closed web-ingestion + tool-call guard boundary (ADR 024): `internal/executorharness` routes executor-facing web content and tool-call candidates through the ingestion broker, exposing only broker-reviewed values to the executor; `internal/armor` adapts the external armor process into allow/block/quarantine decisions before release. The armor-backed guard is constructed when configured; the boundary itself is always present. | ADR 024; tasks 024–029 (boundary seam, guard adapter, ingestion wiring, executor harness, default-run wiring, Claude ingestion control) — all ✅ verified |
-| **memory-guard** | v0 (single commit; write-gate + delete-verify deltas built) | 🎯 **Targeted (ADR 042)** — guards the orchestrator's long-lived goal/fleet state (write-gate + delete-verify). Promoted off Deferred by the secure-orchestrator decision; adoption is a follow-on task cluster. | block exists at `~/Code/Public/memory-guard` |
-| **agent-mesh** | v0 (single commit; Ed25519 envelopes + replay prevention) | 🎯 **Targeted (ADR 042)** — orchestrator↔worker transport (Ed25519 signed envelopes + replay prevention). The two-tier orchestrator creates the multi-agent substrate it needs, so this moves off Deferred; adoption is a follow-on task cluster. | block exists at `~/Code/Public/agent-mesh` |
+| **memory-guard** | shipped (read/write/delete gates, Unix socket daemon) | **✅ Adopted (L5)**: durable `PlanStore` (`internal/memoryguard`), read/write/delete gates, fail-closed on denial, lazy daemon lifecycle | ADR 049/065; tasks 084, 165, 172, 173, 181 |
+| **agent-mesh** | shipped (Ed25519 envelopes, replay prevention) | **✅ Adopted (L2)**: wire-compatible envelope signing, integer timestamp interop, canonical verification (`internal/envelope`) | ADR 045/048; tasks 096, 182 |
 
 ### Immediate order (decided 2026-06-19; updated as-built same day)
 
 1. **vault adoption (tasks 064–066)** — ✅ **done (L5, merged 2026-06-19).** Closed the token-in-box risk for git/GitHub tokens (ADR 036). L6 in-box brokering capstone (TC-066-05/06) + provider-token feasibility probe (TC-066-07) remain operator-gated — see the L6 operator runbook.
 2. **audit-trail signed-checkpoint upgrade (tasks 067–069)** — ✅ **done (merged 2026-06-19).** ADR 037 + signer seam/config + `verify-checkpoint` CLI; create/verify proven against the real `audit-trail` binary.
-3. **policy-engine adoption (tasks 070–074)** — ✅ **done (L5, merged).** Host-side out-of-process fail-closed `decide` gate before box dispatch (ADR 038): `internal/policy` leaf client + `PolicyDaemon` lifecycle, `tier_select` + raise-only `vault_injection_floor` obligations, F-006 isolation fitness. Live decide-gate against the real binary is operator-gated (`AGENT_BUILDER_LIVE_POLICY=1`). With this adopted, the only un-adopted blocks left are **memory-guard + agent-mesh** (both deferred — see the table). A provider-token vault-brokering follow-on (gated on TC-066-07's outcome) also remains.
+3. **policy-engine adoption (tasks 070–074)**: ✅ **done (L5, merged).** Host-side out-of-process fail-closed `decide` gate before box dispatch (ADR 038): `internal/policy` leaf client + `PolicyDaemon` lifecycle, `tier_select` + raise-only `vault_injection_floor` obligations, F-006 isolation fitness. Live decide-gate against the real binary is operator-gated (`AGENT_BUILDER_LIVE_POLICY=1`).
+4. **memory-guard adoption (tasks 084, 165, 172, 173, 181)**: ✅ **done (L5, merged).** Durable read/write/delete-gated store and plan store (`internal/memoryguard`, ADR 049/065).
+5. **agent-mesh wire interop (tasks 096, 182)**: ✅ **done (L2, merged).** Wire-compatible envelope signing, timestamp canonicalization, and replay protection (`internal/envelope`, ADR 045/048).
+
 
 ### audit-trail — signed-checkpoint upgrade (tasks 067–069) — ✅ done 2026-06-19
 
@@ -75,19 +79,44 @@ v0 (below) wired `emit` + `verify`. The block has since shipped **Ed25519 signed
 
 **Multi-provider executor registry + router** (ADR 043) is **built and adopted (L5).** A registry of heterogeneous executors (one harness driver backs many model/endpoint/auth entries; the local LLM is either the Claude CLI harness via a translation proxy or the native Ollama harness) plus a quota-aware, capability/cost-first router (availability as a hard filter, gate-failure escalation up the capability ladder, quota-exhaustion fallback sideways, local model as the quota-free backstop). The **three live brains** are **local ollama**, **Claude**, and **`agy`/Antigravity** (tasks 133/134, L6-PASSED; the multi-model successor to the **`gemini` CLI, deprecated 2026-06-18** — `GeminiCLI` is retained only as a deprecated reference). Codex is an additional adapter, not one of the three canonical brains.
 
-## Forward arc — the general agent
+## Forward arc: the general agent
 
-The foundations above are the coding reference build. The arc from here is **outward to the general agent** — the OpenClaw/Hermes capabilities not yet built. Each is its own slice (test-spec-first, ADR where it's a real decision); the live planning is tracked in `plan-full-zany-beaming-pie.md`.
+The foundations above are the coding reference build. The forward arc builds outward to the general agent, with major slices implemented through Task 184:
 
-1. **Composed-brain-as-general-executor** — a **non-coding execution path** for the cloud brains. Today only the Ollama-native single-shot `Completer` (ADR 053) answers without editing a repo; Claude and `agy` fail closed (`ErrSingleShotUnsupported`). This is the nearest slice: extend the `Completer` seam to the cloud brains + a general entrypoint, so a goal can be *answered* (not only turned into a branch). *(Foundation verified 2026-06-30: the local Completer answers live through the agent's own code path.)*
-2. **General self-extending skill system** — coding (contribute-to-repo, start-a-project) becomes one skill among many; the agent selects/loads skills per goal.
-3. **Secure skill-writing loop** — the agent authors and refines **reviewable, sandboxed skills** (Hermes-style self-improvement), never editing its own trusted core/gate/escalation. Reconciles with invariant 2.
-4. **Persistent cross-session memory** — durable goal/skill/context memory across runs, guarded by **memory-guard** (write-gate + delete-verify); memory-guard moves off Deferred for this.
-5. **Heartbeat / daemon (always-on)** — a persistent self-hosted daemon so the agent runs continuously, not only when invoked.
-6. **Router breadth + channel result-handling** — broaden routing across the three brains by sensitivity/quota/cost, and complete the channel/gateway path (CLI now → **Telegram next**) so results and escalations return over the same channel, behind the two human gates. **agent-mesh** (Ed25519-signed orchestrator↔worker transport) moves off Deferred where multi-worker dispatch needs it.
+1. **Composed-brain-as-general-executor**: **done (Tasks 109, 135, 136, 143, 178, 183).** The single-shot `Completer` is supported for all three live brains (`ollama-native`, `claude-cli`, and `antigravity-cli`), and the `general-task` recipe adapts them via `CompleterExecutor` with `OutputArtifactGate` and `ArtifactResultSink`.
+2. **General skill system**: **done (Tasks 176, 177, 178).** Governed skill registry (`internal/skill`) selects recipes per goal, mapping built-in skills (`coding-agent`, `docs-fix`, `agent-builder-worker`) to execution recipes.
+3. **Secure skill-writing loop**: forward roadmap. Autonomous authoring and refinement of reviewable, sandboxed skills without editing the trusted core.
+4. **Persistent cross-session memory**: **done (Tasks 167, 168, 172, 173, 181).** Durable run journal (`internal/runstore`) and memory-guard gated durable plan store (`internal/memoryguard`, `AGENT_BUILDER_PLAN_STORE_DIR`).
+5. **Heartbeat / daemon (always-on)**: **done (Tasks 174, 175).** Long-lived `agent-builder daemon` control-plane process with single-instance lock and config-declared scheduler (`AGENT_BUILDER_SCHEDULE_PATH`).
+6. **Router breadth + channel result-handling**: **in progress.** Wire-compatible `agent-mesh` envelope interop completed in Task 182; Telegram channel adapter wired in Task 157.
+
+### Completed slices: Tasks 164 through 184 (general agent and ecosystem seams)
+
+- Task 164: ✅ Fail-closed validation of the `tier_select` obligation value before sandbox start.
+- Task 165: ✅ Add `Client.ValidateRead` to `internal/memoryguard`, the memory-guard block's third IPC verb.
+- Task 166: ✅ Distinguish policy `Decide` transport failure from genuine deny with unconditional audit events.
+- Task 167: ✅ `internal/runstore` durable run journal storage primitive and F-015 leaf check.
+- Task 168: ✅ Wire `internal/orchestrator` to durable run journal (`WithRunStore`, resume non-completed sub-goals).
+- Task 169: ✅ Bounded goal-level re-plan loop `Orchestrator.RunToCompletion` folding terminal sub-goal failure.
+- Task 170: ✅ Sub-goal-level `require_approval` pause recorded in `RunStore`.
+- Task 171: ✅ Route pending approvals over the channel (`approve`/`deny` commands, sweep timeouts).
+- Task 172: ✅ `DurableStore[P]` in `internal/memoryguard` with read/write/delete gates and crash-safe storage.
+- Task 173: ✅ Back `orchestrator.PlanStore` with durable, read-gated memory store (`AGENT_BUILDER_PLAN_STORE_DIR`).
+- Task 174: ✅ `agent-builder daemon` long-lived control-plane process with single-instance lock file.
+- Task 175: ✅ Config-declared interval and daily scheduler (`AGENT_BUILDER_SCHEDULE_PATH`) inside daemon.
+- Task 176: ✅ Skill governance and selection seam `internal/skill` (F-016).
+- Task 177: ✅ Register `coding-agent` as first governed skill with goal resolution via `skill.SelectForGoal`.
+- Task 178: ✅ Fix synthesized `claude-default` completer auth and register all built-in recipes and skills (`docs-fix`, `agent-builder-worker`).
+- Task 179: ✅ Wire `Orchestrator.RunToCompletion` sustained-autonomy loop into the CLI control loop.
+- Task 180: ✅ Align `internal/armor` guard adapter with the real `armor` CLI and daemon contract.
+- Task 181: ✅ Align `internal/memoryguard` client with real `memory-guard` Unix socket and principal identity contracts.
+- Task 182: ✅ Wire-compatible `internal/envelope` timestamp and signing interoperability with `agent-mesh`.
+- Task 183: ✅ General non-coding sandboxed executor (`CompleterExecutor`) and `general-task` recipe (`OutputArtifactGate`, `ArtifactResultSink`).
+- Task 184: ✅ Reconcile top-level documentation and spec drift across README, AGENTS.md, SPEC.md, and roadmap.md.
 
 > **Historical note (ADR 040/041/042).** An earlier framing cast the forward arc as a *"builder of purpose-built agents"* product surface (recipe seam, two-tier orchestrator). That decomposition shipped the control-plane plumbing the general agent reuses (recipe/IO seams, channel adapter, multi-goal orchestrator), but the **north star is the general agent itself, not an agent factory** — the components above, not "assemble many agents," are the arc. The two-tier orchestrator and recipe seams are foundations for it.
 
 ## Sequencing note
 
 The agent was built against block *interfaces* (specced + contract-validated in the internal design hub), and its first task *implemented* exec-sandbox behind that interface — foundations-before-agent was preserved, not skipped. The forward arc continues that discipline: each general-agent slice composes existing blocks/seams behind a thin new seam, never grows the assembler per goal.
+
