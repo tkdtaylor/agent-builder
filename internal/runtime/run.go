@@ -49,6 +49,8 @@ const (
 	EnvGitToken        = "AGENT_BUILDER_GIT_TOKEN"
 	EnvGitHubToken     = "AGENT_BUILDER_GITHUB_TOKEN"
 	EnvRecipeName      = "AGENT_BUILDER_RECIPE"
+	EnvGoalSpec        = "AGENT_BUILDER_GOAL_SPEC"
+	EnvOutputFile      = "AGENT_BUILDER_OUTPUT_FILE"
 
 	// Vault wiring (ADR 036, task 066). Vault is opt-in: when EnvVaultBin is
 	// unset, vault wiring is skipped and the old env-forwarding behavior holds.
@@ -118,6 +120,10 @@ type Config struct {
 	GitToken         string
 	GitHubToken      string
 	RecipeName       string
+	GoalSpec         string
+	OutputFile       string
+	Completer        executor.Completer
+	Executor         supervisor.Executor
 
 	// DispatchedTask is set by the orchestrate dispatch path (ADR 055 seam 2, task 119).
 	// When non-nil, Run uses this single task as the worker's goal instead of
@@ -170,6 +176,8 @@ func (a *seamConfigAdapter) GitHubToken() string   { return a.config.GitHubToken
 func (a *seamConfigAdapter) GitCLI() string        { return a.config.GitCLI }
 func (a *seamConfigAdapter) GitHubCLI() string     { return a.config.GitHubCLI }
 func (a *seamConfigAdapter) Worktree() string      { return a.config.Worktree }
+func (a *seamConfigAdapter) GoalSpec() string      { return a.config.GoalSpec }
+func (a *seamConfigAdapter) OutputFile() string    { return a.config.OutputFile }
 
 // RunFromEnv builds and runs one configured Phase 0 pipeline from environment
 // variables. The optional writer receives a short user-visible run summary.
@@ -245,6 +253,8 @@ func configFromEnvWithSource(getenv func(string) string, src secrets.SecretSourc
 		AuditCheckpointPublicKey: cleanPath(getenv(EnvAuditCheckpointPublicKey)),
 
 		RouterStatePath: cleanPath(getenv(EnvRouterStatePath)),
+		GoalSpec:        strings.TrimSpace(getenv(EnvGoalSpec)),
+		OutputFile:      cleanPath(getenv(EnvOutputFile)),
 	}
 	if config.ClaudeCLI == "" {
 		config.ClaudeCLI = "claude"
@@ -259,10 +269,15 @@ func configFromEnvWithSource(getenv func(string) string, src secrets.SecretSourc
 		config.GitHubCLI = "gh"
 	}
 
-	if config.TaskRoot == "" {
+	isCompleter := false
+	if r, err := recipe.SelectRecipe(config.RecipeName); err == nil && r.BlockWiring != nil && r.BlockWiring["executor_mode"] == "completer" {
+		isCompleter = true
+	}
+
+	if !isCompleter && config.TaskRoot == "" {
 		return Config{}, missingConfig(EnvTaskRoot)
 	}
-	if config.Worktree == "" {
+	if !isCompleter && config.Worktree == "" {
 		return Config{}, missingConfig(EnvWorktree)
 	}
 
@@ -283,12 +298,16 @@ func configFromEnvWithSource(getenv func(string) string, src secrets.SecretSourc
 	// If registry.LoadFromEnv fails or returns no entries, enforce the cloud-credential check
 	// (fail-closed: no evidence of a local-only config).
 
-	// Require at least one credential (OAuth token or API key), unless all entries are local.
-	if !allLocal && strings.TrimSpace(config.ClaudeToken) == "" && strings.TrimSpace(config.ClaudeOAuthToken) == "" {
+	// Require at least one credential (OAuth token or API key), unless all entries are local or completer mode.
+	if !isCompleter && !allLocal && strings.TrimSpace(config.ClaudeToken) == "" && strings.TrimSpace(config.ClaudeOAuthToken) == "" {
 		return Config{}, fmt.Errorf("run config: missing at least one of %s or %s", executor.ClaudeCLIAuthEnv, executor.ClaudeCLIOAuthEnv)
 	}
 	if config.PublishRemote == "" {
-		return Config{}, missingConfig(EnvPublishRemote)
+		if isCompleter {
+			config.PublishRemote = "artifact://local"
+		} else {
+			return Config{}, missingConfig(EnvPublishRemote)
+		}
 	}
 
 	timeoutRaw := strings.TrimSpace(getenv(EnvRunTimeout))
@@ -608,6 +627,16 @@ func buildRetryPolicy(spec recipe.RoutingSpec, config Config) (agentloop.RetryPo
 // complete. buildRetryPolicy delegates to this function and discards the router
 // for callers that don't need it (existing tests, unchanged).
 func buildRetryPolicyAndRouter(spec recipe.RoutingSpec, config Config) (agentloop.RetryPolicy, supervisor.Executor, *router.Router, error) {
+	if config.Executor != nil {
+		escalate := func(request agentloop.EscalationRequest) (supervisor.Executor, error) {
+			return request.CurrentExecutor, nil
+		}
+		policy, err := agentloop.NewRetryPolicy(config.MaxAttempts, escalate)
+		if err != nil {
+			return agentloop.RetryPolicy{}, nil, nil, fmt.Errorf("run config: invalid %s: %w", EnvMaxAttempts, err)
+		}
+		return policy, config.Executor, nil, nil
+	}
 	exec, entry, r, err := resolveExecutor(spec, config)
 	if err != nil {
 		return agentloop.RetryPolicy{}, nil, nil, err
@@ -647,6 +676,21 @@ func toRouterSpec(spec recipe.RoutingSpec) router.RoutingSpec {
 // (mirroring the buildCatalog seam) and assert WHICH executor served each retry
 // attempt as the router-backed escalation hook climbs the ladder (task 160).
 var buildExecutorForEntry = func(entry registry.RegistryEntry, config Config) (supervisor.Executor, error) {
+	r, err := recipe.SelectRecipe(config.RecipeName)
+	if err == nil && r.BlockWiring != nil && r.BlockWiring["executor_mode"] == "completer" {
+		var comp executor.Completer
+		if config.Completer != nil {
+			comp = config.Completer
+		} else {
+			var cerr error
+			comp, cerr = executor.CompleterForEntry(entry)
+			if cerr != nil {
+				return nil, cerr
+			}
+		}
+		return executor.NewCompleterExecutor(entry, comp, config.Worktree), nil
+	}
+
 	if entry.ID == defaultClaudeEntryID {
 		return executor.NewClaudeCLI(executor.ClaudeCLIConfig{
 			CLIPath:    config.ClaudeCLI,
@@ -726,14 +770,38 @@ func Run(ctx context.Context, config Config, stdout io.Writer) error {
 	if stdout == nil {
 		stdout = io.Discard
 	}
-	if err := validatePaths(config); err != nil {
-		return err
+	if config.RecipeName == "" {
+		config.RecipeName = "coding-agent"
+	}
+	if config.MaxAttempts <= 0 {
+		config.MaxAttempts = 1
 	}
 
 	// Select the recipe and check it exists before creating any sandbox.
 	r, err := recipe.SelectRecipe(config.RecipeName)
 	if err != nil {
 		return fmt.Errorf("run: select recipe: %w", err)
+	}
+
+	isCompleterMode := r.BlockWiring != nil && r.BlockWiring["executor_mode"] == "completer"
+	if isCompleterMode {
+		if strings.TrimSpace(config.Worktree) == "" {
+			tmpWorktree, err := os.MkdirTemp("", "agent-builder-general-*")
+			if err != nil {
+				return fmt.Errorf("run: create temporary worktree: %w", err)
+			}
+			defer func() {
+				_ = os.RemoveAll(tmpWorktree)
+			}()
+			config.Worktree = tmpWorktree
+		}
+		if strings.TrimSpace(config.PublishRemote) == "" {
+			config.PublishRemote = "artifact://local"
+		}
+	}
+
+	if err := validatePaths(config); err != nil {
+		return err
 	}
 
 	// Verify the recipe's GateFactory produces a real, blocking gate (ADR 042, task 078).
@@ -856,9 +924,11 @@ func Run(ctx context.Context, config Config, stdout io.Writer) error {
 		if !outcome.allowed {
 			// Deny / require_approval: write needs-human status and return
 			// without dispatching. The box never starts.
-			statusWriter := tasksource.NewStatusWriter(config.TaskRoot, tasksource.DefaultTaskDirs...)
-			if _, werr := statusWriter.WriteStatus(task.ID, tasksource.WritableStatusNeedsHuman); werr != nil {
-				return fmt.Errorf("run: %s: write needs-human status for task %s: %w", outcome.reason, task.ID, werr)
+			if config.TaskRoot != "" {
+				statusWriter := tasksource.NewStatusWriter(config.TaskRoot, tasksource.DefaultTaskDirs...)
+				if _, werr := statusWriter.WriteStatus(task.ID, tasksource.WritableStatusNeedsHuman); werr != nil {
+					return fmt.Errorf("run: %s: write needs-human status for task %s: %w", outcome.reason, task.ID, werr)
+				}
 			}
 			// Approval-pause hook (ADR 065, task 170): on require_approval ONLY (never a
 			// genuine deny), fire the optional hook so a caller can persist a pending
@@ -886,12 +956,17 @@ func Run(ctx context.Context, config Config, stdout io.Writer) error {
 	// Adapt the supervisor.ResultSink to the branchpub.Publisher interface for the loop.
 	publisher := &resultSinkAdapter{sink: resultSink}
 
+	var sw agentloop.StatusWriter = noopStatusWriter{}
+	if config.TaskRoot != "" {
+		sw = tasksource.NewStatusWriter(config.TaskRoot, tasksource.DefaultTaskDirs...)
+	}
+
 	inBox := retryingInBoxLoop{
 		executor:      exec,
 		gate:          verifier,
 		worktree:      config.Worktree,
 		launcher:      config.ExecBoxLauncher,
-		statusWriter:  tasksource.NewStatusWriter(config.TaskRoot, tasksource.DefaultTaskDirs...),
+		statusWriter:  sw,
 		policy:        policy,
 		publisher:     publisher,
 		publishRemote: config.PublishRemote,
@@ -1304,8 +1379,12 @@ func requireWritable(path string) error {
 }
 
 func validatePaths(config Config) error {
-	if err := requireDir(EnvTaskRoot, config.TaskRoot); err != nil {
-		return err
+	r, err := recipe.SelectRecipe(config.RecipeName)
+	isCompleter := err == nil && r.BlockWiring != nil && r.BlockWiring["executor_mode"] == "completer"
+	if !isCompleter || config.TaskRoot != "" {
+		if err := requireDir(EnvTaskRoot, config.TaskRoot); err != nil {
+			return err
+		}
 	}
 	if err := requireDir(EnvWorktree, config.Worktree); err != nil {
 		return err
@@ -1533,6 +1612,12 @@ type singleTaskSource struct {
 
 func (s singleTaskSource) Next() (supervisor.Task, bool, error) {
 	return s.task, true, nil
+}
+
+type noopStatusWriter struct{}
+
+func (noopStatusWriter) WriteStatus(string, tasksource.WritableStatus) (tasksource.StatusWriteResult, error) {
+	return tasksource.StatusWriteResult{}, nil
 }
 
 func summarizeVerdict(verdict gate.Verdict) string {

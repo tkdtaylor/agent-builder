@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path"
 	"regexp"
 	"sort"
@@ -66,6 +67,11 @@ func New(fsys fs.FS, roadmapPath string, taskDirs ...string) *Source {
 		roadmapPath: roadmapPath,
 		taskDirs:    dirs,
 	}
+}
+
+// NewMarkdownSource returns a task source that reads task files from a filesystem root path.
+func NewMarkdownSource(root string) *Source {
+	return New(os.DirFS(root), DefaultRoadmapPath, DefaultTaskDirs...)
 }
 
 // Candidates parses all configured task directories and returns sorted candidates.

@@ -332,6 +332,26 @@ func CompleterForEntry(entry registry.RegistryEntry) (Completer, error)
 - **Error contract:** `Chatter` errors and context cancellation are propagated wrapped; the returned string is empty on any error path.
 - **Boundary invariant:** `Completer` lives in `internal/executor`; `internal/orchestrator` and `internal/orchestrator/planner` never import it directly (F-010 / F-014 unchanged).
 
+### Concrete executor: `executor.CompleterExecutor`
+
+```go
+type CompleterExecutor struct {
+	Completer  Completer
+	Entry      registry.RegistryEntry
+	Worktree   string
+	OutputFile string
+}
+
+func NewCompleterExecutor(completer Completer, entry registry.RegistryEntry, worktree string, outputFile string) *CompleterExecutor
+func (e *CompleterExecutor) Run(ctx context.Context, task supervisor.Task) (supervisor.Result, error)
+func (e *CompleterExecutor) Execute(ctx context.Context, task supervisor.Task) (string, error)
+```
+
+- **Single-shot adapter:** adapts single-shot `Completer` instances into the `supervisor.Executor` interface (task 183).
+- **Execution behavior:** invokes `Completer.Complete(ctx, entry, task.Spec)`, writes the generated text to `OutputFile` (defaulting to `artifact/result.md` under `Worktree`), and returns `supervisor.Result{Branch: OutputFile, OK: true}`.
+- **Convenience alias:** `Execute(ctx, task)` provides a direct caller alias returning `(OutputFile, nil)` on success or propagating completer errors.
+- **Supervisor isolation:** `internal/executor` imports `internal/supervisor` (for types); `internal/supervisor` never imports `internal/executor` (F-003 invariant).
+
 ### Executor Registry Interface
 
 ```go
@@ -786,6 +806,8 @@ type Clarification struct {
     Questions []string
 }
 
+- **Clarification rules (`HeuristicClarifier`):** prompts for a git repository when missing unless the goal specifies a `general-task:` prefix or resolves to `general-task` via skill selection (task 183). Non-coding general tasks do not require a repository worktree.
+
 // GoalAnalyzer interface (ADR 060 §4, task 142; tier emission ADR 061 §4, task 146):
 // Classifies a goal's Kind (answer vs coding), Complexity, and the required model-
 // CapabilityTier at intake.
@@ -854,7 +876,7 @@ type Containment struct {
   DefaultRecipeName)` keyword-matches the text against each registered `Manifest` and
   returns the selected `Manifest.RecipeName`, with `DefaultRecipeName` (`coding-agent`)
   as the **fallback** parameter, no longer the sole selector. Built-in skills
-  (`coding-agent`, `docs-fix`, `agent-builder-worker`) are registered at package init
+  (`coding-agent`, `docs-fix`, `agent-builder-worker`, `general-task`) are registered at package init
   (`internal/orchestrator/skills.go`), each declaring their respective `RecipeName`.
   Generic coding goals with no specialized skill keyword match resolve to `coding-agent`.
   An explicit `"<recipe>:"` prefix bypasses skill selection (the operator named a recipe directly). `Plan` errors only on a hard configuration fault
@@ -862,6 +884,9 @@ type Containment struct {
   registry snapshot for testing; nil means the live package registry. The `LLMPlanner`
   is a named follow-on (ADR 046 §6) behind the same seam; its recipe names are always
   model-named explicitly (fail-closed), so it has no default-resolution path to route.
+- **`general-task` recipe seams (task 183):**
+  - `OutputArtifactGate`: implements `supervisor.Gate` and `gate.Blocker`. Asserts that the configured output artifact file exists and has size greater than zero.
+  - `ArtifactResultSink`: implements `supervisor.ResultSink`. Records successful artifact completion locally without git remote pushes.
 - **Approval gate (ADR 046 §4):** `Handle` issues `policy.Decide` with action
   `"spawn-plan"` (distinct from the worker `"run-task"`). `allow` → dispatch
   immediately; `deny` → report + stop; `require_approval` → **pause**: report the

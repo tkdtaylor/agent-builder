@@ -47,7 +47,32 @@ type SeamConfig interface {
 	GitCLI() string
 	GitHubCLI() string
 	Worktree() string
+	GoalSpec() string
+	OutputFile() string
 }
+
+// FactoryConfig provides a concrete value type satisfying seam configuration.
+type FactoryConfig struct {
+	TaskRootVal      string
+	PublishRemoteVal string
+	GitTokenVal      string
+	GitHubTokenVal   string
+	GitCLIVal        string
+	GitHubCLIVal     string
+	WorktreeVal      string
+	GoalSpecVal      string
+	OutputFileVal    string
+}
+
+func (f FactoryConfig) TaskRoot() string      { return f.TaskRootVal }
+func (f FactoryConfig) PublishRemote() string { return f.PublishRemoteVal }
+func (f FactoryConfig) GitToken() string      { return f.GitTokenVal }
+func (f FactoryConfig) GitHubToken() string   { return f.GitHubTokenVal }
+func (f FactoryConfig) GitCLI() string        { return f.GitCLIVal }
+func (f FactoryConfig) GitHubCLI() string     { return f.GitHubCLIVal }
+func (f FactoryConfig) Worktree() string      { return f.WorktreeVal }
+func (f FactoryConfig) GoalSpec() string      { return f.GoalSpecVal }
+func (f FactoryConfig) OutputFile() string    { return f.OutputFileVal }
 
 // RoutingSpec is a plain value type that declares what capability tier and
 // sensitivity profile a recipe needs. The router (task 095) uses this to

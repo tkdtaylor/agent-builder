@@ -84,8 +84,8 @@ func TestTC177_03_ResolvedRecipeFlowsIntoSubGoal(t *testing.T) {
 // TC-177-04: generic coding goals resolve to coding-agent fallback.
 func TestTC177_04_SingleSkillRegistryIsNoOp(t *testing.T) {
 	reg := liveSkillRegistry()
-	if len(reg) != 3 {
-		t.Fatalf("production registry has %d skills, want exactly 3; got %v", len(reg), reg)
+	if len(reg) != 4 {
+		t.Fatalf("production registry has %d skills, want exactly 4; got %v", len(reg), reg)
 	}
 	goals := []string{
 		"add a retry to the IB client",

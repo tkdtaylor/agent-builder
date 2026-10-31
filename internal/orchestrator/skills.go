@@ -39,6 +39,13 @@ func init() {
 		RequiredPermissions: []string{"repo-write", "branch-publish"},
 		GateChecks:          []string{"build", "test", "lint", "dep-scan", "code-scanner"},
 	})
+	_ = skill.Register("general-task", skill.Manifest{
+		Name:                "general-task",
+		Description:         "generaltask artifact synthesis",
+		RecipeName:          "general-task",
+		RequiredPermissions: []string{"artifact-write"},
+		GateChecks:          []string{"output-artifact"},
+	})
 }
 
 // liveSkillRegistry snapshots the package-level skill registry into a plain map

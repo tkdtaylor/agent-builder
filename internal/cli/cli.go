@@ -16,6 +16,7 @@ import (
 	"github.com/tkdtaylor/agent-builder/internal/gate"
 	"github.com/tkdtaylor/agent-builder/internal/recipe/agentbuilderworker"
 	"github.com/tkdtaylor/agent-builder/internal/recipe/docsfix"
+	"github.com/tkdtaylor/agent-builder/internal/recipe/generaltask"
 	runtimewiring "github.com/tkdtaylor/agent-builder/internal/runtime"
 	"github.com/tkdtaylor/agent-builder/internal/supervisor"
 )
@@ -23,6 +24,7 @@ import (
 var (
 	_ = docsfix.DocsFixGate{}                       // ensure init() is triggered by importing docsfix
 	_ = agentbuilderworker.AgentBuilderWorkerGate{} // ensure init() is triggered by importing agentbuilderworker
+	_ = generaltask.OutputArtifactGate{}            // ensure init() is triggered by importing generaltask
 )
 
 const (

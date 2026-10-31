@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"strings"
 
+	"github.com/tkdtaylor/agent-builder/internal/skill"
 	"github.com/tkdtaylor/agent-builder/internal/supervisor"
 )
 
@@ -33,6 +34,36 @@ func (c *HeuristicClarifier) Clarify(goal supervisor.Task) (Clarification, error
 		return Clarification{
 			Ready:     false,
 			Questions: []string{"What would you like me to build?"},
+		}, nil
+	}
+
+	const generalTaskPrefix = "general-task:"
+	const minReadyWords = 2
+
+	isGeneral := false
+	var taskBody string
+
+	if strings.HasPrefix(strings.ToLower(trimmed), generalTaskPrefix) {
+		isGeneral = true
+		taskBody = strings.TrimSpace(trimmed[len(generalTaskPrefix):])
+	} else {
+		reg := liveSkillRegistry()
+		if m, err := skill.SelectForGoal(trimmed, reg, DefaultRecipeName); err == nil && m.RecipeName == "general-task" {
+			isGeneral = true
+			taskBody = trimmed
+		}
+	}
+
+	if isGeneral {
+		fields := strings.Fields(taskBody)
+		if len(fields) < minReadyWords {
+			return Clarification{
+				Ready:     false,
+				Questions: []string{"What would you like me to work on?"},
+			}, nil
+		}
+		return Clarification{
+			Ready: true,
 		}, nil
 	}
 

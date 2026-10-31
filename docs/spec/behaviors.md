@@ -415,6 +415,16 @@ Behaviors are numbered `B-001`, `B-002`, … sequentially. Numbers are stable re
 
 ---
 
+### B-038: General non-coding execution via general-task recipe and CompleterExecutor
+
+- **Trigger:** A goal dispatched with recipe `general-task` or carrying a `general-task:` prefix.
+- **Response:** The system executes the task through `CompleterExecutor`, invoking the router-selected model via single-shot `Completer`. The executor writes the output to `<worktree>/result.md` (mode 0600) and returns a synthetic artifact reference (`artifact/result.md`). `OutputArtifactGate` validates that the artifact exists, is a regular file, and contains non-empty trimmed text. On gate pass, `ArtifactResultSink` copies `<worktree>/result.md` to `AGENT_BUILDER_OUTPUT_FILE` (when set) and marks the artifact complete without git or gh commands.
+- **Side effects:** If `AGENT_BUILDER_WORKTREE` is unset, an ephemeral temporary directory is created for the execution and removed on cleanup. If `AGENT_BUILDER_OUTPUT_FILE` is set, parent directories are created and the verified artifact is written to that destination.
+- **Failure modes:** Empty or whitespace-only model completions fail closed with an error. Missing or empty artifact files fail `OutputArtifactGate`.
+- **References:** task 183; `docs/tasks/test-specs/183-general-non-coding-executor-and-recipe-test-spec.md`.
+
+---
+
 ## Edge cases and error behaviors
 
 ### B-003: Native tool absence fails loudly
