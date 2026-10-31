@@ -167,7 +167,7 @@ explicitly so failure modes and version pinning are visible.
 | Codex CLI | `codex --model <model-id> --approval-policy never-require <prompt>` in the configured task worktree | process `PATH`; auth supplied through `OPENAI_API_KEY` resolved from `entry.SecretRef` via `secrets.SecretSource.NamedProviderToken` | Missing binary, `ErrSecretNotFound` on secret resolution, subprocess non-zero exit, or missing `BRANCH: <name>` marker in stdout fails the executor attempt |
 | Gemini CLI **(DEPRECATED 2026-06-18 — superseded by Antigravity/`agy`, ADR 057; CLI backend shut down, retained as a deprecated reference)** | `gemini --model <model-id> <prompt>` in the configured task worktree | process `PATH`; auth supplied through `GEMINI_API_KEY` resolved from `entry.SecretRef` via `secrets.SecretSource.NamedProviderToken` (API-key mode) or cached OAuth login `~/.gemini` (subscription mode when `SecretRef == ""`) | Missing binary, `ErrSecretNotFound` on secret resolution (API-key mode), subprocess non-zero exit, or missing `BRANCH: <name>` marker in stdout fails the executor attempt |
 | Antigravity CLI | `agy --print "<prompt>" --model <model-id> --add-dir <worktree> --dangerously-skip-permissions` | process `PATH`; auth supplied through cached OAuth login `~/.antigravity` (subscription/self-managed Google Sign-In keyring) | Missing binary, subprocess non-zero exit, or agy-produced edits with no changes to commit fails the executor attempt. The executor owns branch creation and commit (`git checkout -B <branch> && git add -A && git commit`), not agy: agy's `BRANCH: <name>` output is advisory (preferred if present; else defaults to `task/<id>`). Isolation provided by outer exec-sandbox perimeter; `--dangerously-skip-permissions` safe only inside sandbox. |
-| armor | armor-compatible command configured by `armor.Config.Command` and invoked with JSON stdin/stdout | process `PATH` or caller-supplied command path; fakeable through `armor.Runner` | Missing command, subprocess timeout, non-zero exit, malformed JSON, malformed decision, or armor error output maps to a fail-closed `block` decision |
+| armor | armor CLI or compatible command configured by `armor.Config.Command` (invoked via `armor check input|fetched|tool --json` with raw stdin when targeting the real binary, or JSON stdin for custom test scripts) | process `PATH` or caller-supplied command path; fakeable through `armor.Runner` | Missing command, subprocess timeout, non-zero exit (except exit code 100 on block verdict), malformed JSON, malformed decision, or armor error output maps to a fail-closed `block` decision |
 | Go toolchain | `go build ./...`, `go vet ./...`, `go test ./...` in the target worktree | process `PATH`; Go version supplied by the runtime environment | Missing `go` fails the Step; non-zero exit fails the Step with combined stdout/stderr |
 | gofmt | `gofmt -l .` in the target worktree | process `PATH`; Go version supplied by the runtime environment | Missing `gofmt` fails the Step; non-zero exit fails the Step; non-empty output fails the Step as formatting drift |
 | golangci-lint | `golangci-lint run` in the target worktree | process `PATH`; version supplied by the runtime environment | Missing `golangci-lint` fails the Step; non-zero exit fails the Step with combined stdout/stderr |
@@ -1504,6 +1504,11 @@ type Runner interface {
 	Run(context.Context, Request) (Response, error)
 }
 
+type ProcessRunner struct {
+	Command        []string
+	SubcommandMode bool
+}
+
 type Config struct {
 	Runner  Runner
 	Command []string
@@ -1512,14 +1517,16 @@ type Config struct {
 
 func NewGuard(Config) Guard
 
+func ParseResponse([]byte) (Response, error)
+
 func (g Guard) DecideContent(context.Context, ingestion.ContentCandidate) (ingestion.Decision, error)
 func (g Guard) DecideToolCall(context.Context, ingestion.ToolCallCandidate) (ingestion.Decision, error)
 ```
 
 - **Implementors:** `armor.Guard`; `armor.ProcessRunner`; test fakes implementing `armor.Runner`.
 - **Consumers:** ingestion broker configuration and future executor-facing wiring.
-- **Stability:** governed by ADR 024 and `docs/tasks/test-specs/025-armor-guard-adapter-test-spec.md`.
-- **Required behavior:** the adapter sends candidate data through an external invocation seam as JSON-compatible `armor.Request`, consumes `armor.Response`, and returns `ingestion.Decision`. `allow`/`clean` responses without findings map to `allow`. `flag`/`block` findings map to `block`; `quarantine` maps to `quarantine`; finding categories, severities, warnings, and response metadata remain visible in decision metadata. Missing command, runner error, context timeout, non-zero process exit, malformed JSON, malformed decision strings, and explicit armor error responses map to fail-closed `block` decisions without returning adapter errors.
+- **Stability:** governed by ADR 024, `docs/tasks/test-specs/025-armor-guard-adapter-test-spec.md`, and task 180.
+- **Required behavior:** the adapter sends candidate data through an external invocation seam as JSON-compatible `armor.Request` or real `armor` CLI subcommands, consumes `armor.Response`, and returns `ingestion.Decision`. When `ProcessRunner.Command` has length 1 and basename `armor` (or `SubcommandMode` is enabled), `ProcessRunner` passes real CLI subcommands (`check input --json` for inbound content, `check fetched --url <uri> --json` for web content, or `check tool --tool-name <name> --json` for tool calls) with raw content or tool arguments on stdin. For custom test scripts, `ProcessRunner` pipes bare `armor.Request` JSON to stdin. In either mode, exit code 100 with valid JSON stdout is treated as a valid policy block rather than an execution crash. `ParseResponse` and `mapResponse` support both legacy `{"decision": "allow"|"block"|"quarantine"}` and real `armor` CLI `{"verdict": "pass"|"advisory"|"block"|"error", "signal_id": ..., "message": ...}` shapes (`"pass"` and `"advisory"` map to `allow`; `"block"` maps to `block` with `signal_id`/`message` preserved as findings and reason; `"error"` or unknown verdicts fail closed). Missing command, runner error, context timeout, non-zero process exit (other than 100 with valid block JSON), malformed JSON, and explicit armor error responses map to fail-closed `block` decisions without returning adapter errors.
 
 ### Interface: `loop.RetryingLoop`
 

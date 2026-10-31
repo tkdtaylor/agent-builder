@@ -2,7 +2,7 @@
 
 **Project:** agent-builder
 **Created:** 2026-10-31
-**Status:** ready
+**Status:** completed
 
 ## Goal
 
@@ -47,10 +47,10 @@ In `internal/armor/guard.go:63-95`:
 
 ## Acceptance criteria
 
-- [ ] [REQ-180-01] TC-180-01: `parseResponse` maps `verdict: "pass"` and `"advisory"` to `DecisionAllow`, `"block"` to `DecisionBlock` with `signal_id`/`message` attribution, and `"error"` or unknown verdicts to fail-closed error.
-- [ ] [REQ-180-02] TC-180-02: `ProcessRunner.Run` accepts exit code `100` with JSON stdout and returns `DecisionBlock` through `Guard.DecideContent`.
-- [ ] [REQ-180-03] TC-180-03: An executable named `armor` receives `check input --json`, `check fetched --url <uri> --json`, or `check tool --tool-name <name> --json` and raw content/arguments on stdin.
-- [ ] [REQ-180-04] TC-180-04: All existing armor and Telegram tests pass; `make check` is green.
+- [x] [REQ-180-01] TC-180-01: `parseResponse` maps `verdict: "pass"` and `"advisory"` to `DecisionAllow`, `"block"` to `DecisionBlock` with `signal_id`/`message` attribution, and `"error"` or unknown verdicts to fail-closed error.
+- [x] [REQ-180-02] TC-180-02: `ProcessRunner.Run` accepts exit code `100` with JSON stdout and returns `DecisionBlock` through `Guard.DecideContent`.
+- [x] [REQ-180-03] TC-180-03: An executable named `armor` receives `check input --json`, `check fetched --url <uri> --json`, or `check tool --tool-name <name> --json` and raw content/arguments on stdin.
+- [x] [REQ-180-04] TC-180-04: All existing armor and Telegram tests pass; `make check` is green.
 
 ## Verification plan
 

@@ -1,8 +1,8 @@
 # Test Spec 180: Align `internal/armor` guard adapter with the real `armor` CLI and daemon contract
 
-**Linked task:** [`docs/tasks/backlog/180-align-armor-guard-with-real-cli-contract.md`](../backlog/180-align-armor-guard-with-real-cli-contract.md)
+**Linked task:** [`docs/tasks/completed/180-align-armor-guard-with-real-cli-contract.md`](../completed/180-align-armor-guard-with-real-cli-contract.md)
 **Written:** 2026-10-31
-**Status:** ready for implementation
+**Status:** implemented
 
 ## Requirements coverage
 
