@@ -1,7 +1,7 @@
 # Architecture Diagrams
 
 **Project:** agent-builder
-**Last updated:** 2026-07-12 (task 168: orchestrator §5 flow gains the optional durable run-journal write/read points (`WithRunStore`, per-sub-goal AttemptState, `RehydrateInFlight`/`ResumeFromRecord`), ADR 065; prose overlay, no box/edge change). Prior: 2026-07-02 (drift audit — Command Surface box now lists all six dispatched subcommands `run/orchestrate/ask/version/verify/verify-checkpoint`; previously omitted `orchestrate` and `ask`, both live in `internal/cli/cli.go` and the `architecture.md` catalog. No box/edge change. Prior: task 153 — Telegram `open` mode closes out the sender-ID auth-mode branch: an explicit-opt-in footgun value that accepts plaintext from any sender with no gate at all, plus a mandatory startup `WARNING`; another branch alongside `allowlist`/`pairing` on the existing decision point, ADR 063 Decision 1)
+**Last updated:** 2026-10-31 (task 184)
 
 C4-structured Mermaid diagrams covering the system at three progressively detailed levels (Context → Container → Component), plus the runtime sequence flows that show how those pieces collaborate. See [overview.md](overview.md) for prose context, [decisions/](decisions/) for the ADRs referenced here, and [`../spec/architecture.md`](../spec/architecture.md) for the structured element catalog these diagrams render.
 
@@ -32,6 +32,8 @@ C4Context
     System_Ext(vaultBlock, "vault block", "Opt-in token-brokering daemon (github.com/tkdtaylor/vault); holds publication tokens, returns opaque handles")
     System_Ext(policyBlock, "policy-engine block", "Opt-in AuthZEN authorization daemon (github.com/tkdtaylor/policy-engine); decides run-task before the box starts")
     System_Ext(auditTrail, "audit-trail block", "Hash-chained append-only forensic log block (github.com/tkdtaylor/audit-trail); invoked over CLI by audit.BlockSink")
+    System_Ext(memoryGuard, "memory-guard block", "Opt-in memory protection daemon (github.com/tkdtaylor/memory-guard); validates write/read and verifies delete over Unix socket")
+    System_Ext(agentMesh, "agent-mesh", "Opt-in cross-agent secure message fabric (github.com/tkdtaylor/agent-mesh); interop via secure channel envelope")
     System_Ext(gitCLI, "git", "Version-control CLI used to push verified branches")
     System_Ext(ghCLI, "GitHub CLI", "CLI used to look up or create PR artifacts")
 
@@ -47,6 +49,8 @@ C4Context
     Rel(system, vaultBlock, "Brokers tokens (opt-in)", "Unix socket")
     Rel(system, policyBlock, "Decides run-task (opt-in)", "Unix socket")
     Rel(system, auditTrail, "Emits + verifies chain", "process PATH")
+    Rel(system, memoryGuard, "Gates memory reads/writes (opt-in)", "Unix socket")
+    Rel(system, agentMesh, "Exchanges messages (opt-in)", "envelope")
     Rel(system, gitCLI, "Runs", "git push")
     Rel(system, ghCLI, "Runs", "gh pr")
 ```
@@ -62,7 +66,7 @@ C4Container
     Person(operator, "Operator", "Starts and observes autonomous builder runs")
 
     System_Boundary(boundary, "agent-builder") {
-        Container(cli, "agent-builder CLI", "Go", "Entrypoint process; run (coding) + orchestrate (general goal intake) subcommands")
+        Container(cli, "agent-builder CLI", "Go", "Entrypoint process; run (coding) + orchestrate (general goal intake) + daemon subcommands")
         Container(channelAdapter, "channel adapter", "Go", "MessageSource (inbound goals) + Reporter (outbound results/escalations); env/stdin default, Telegram opt-in")
         Container(router, "multi-LLM router + registry", "Go", "Selects a brain entry by capability/cost/quota; constructs the harness executor (Claude · agy · ollama-native)")
         Container(execBox, "execution-box profile", "Rootless Podman / OCI image + selectable OCI runtime", "Product containment artifact for one target repo worktree plus mounted Gate tools")
@@ -76,6 +80,8 @@ C4Container
     System_Ext(vaultBlock, "vault block", "Opt-in token-brokering daemon")
     System_Ext(policyBlock, "policy-engine block", "Opt-in AuthZEN authorization daemon")
     System_Ext(auditTrail, "audit-trail block", "Hash-chained forensic log block")
+    System_Ext(memoryGuard, "memory-guard block", "Opt-in memory protection daemon")
+    System_Ext(agentMesh, "agent-mesh", "Opt-in cross-agent secure message fabric")
 
     Rel(operator, cli, "Runs")
     Rel(cli, channelAdapter, "Receives goals / returns results")
@@ -89,6 +95,8 @@ C4Container
     Rel(cli, vaultBlock, "Brokers tokens (opt-in)", "Unix socket")
     Rel(cli, policyBlock, "Decides run-task (opt-in)", "Unix socket")
     Rel(cli, auditTrail, "Emits + verifies chain", "process")
+    Rel(cli, memoryGuard, "Gates memory reads/writes (opt-in)", "Unix socket")
+    Rel(cli, agentMesh, "Exchanges messages (opt-in)", "envelope")
 ```
 
 > The exec-sandbox, vault, policy-engine, and audit-trail blocks are external Systems (Section 2 of the catalog), not containers inside the agent-builder boundary. They are drawn here because they are deployable units the CLI starts/invokes at runtime, but they are owned and versioned independently — agent-builder holds only the typed client/adapter for each.
@@ -108,12 +116,13 @@ C4Component
     System_Ext(armorTool, "armor", "External LLM guard process/service")
     System_Ext(vaultBlock, "vault block", "Token-brokering daemon (Unix socket)")
     System_Ext(policyBlock, "policy-engine block", "AuthZEN authorization daemon (Unix socket)")
+    System_Ext(memoryGuardBlock, "memory-guard block", "Memory protection daemon (Unix socket)")
     System_Ext(gitCLI, "git", "Version-control CLI")
     System_Ext(ghCLI, "GitHub CLI", "PR artifact CLI")
 
     Container_Boundary(boundary, "agent-builder CLI") {
         Component(main, "Main", "cmd/agent-builder", "Entrypoint and process exit handling")
-        Component(cli, "Command Surface", "internal/cli", "Flag parsing and run/orchestrate/ask/version/verify/verify-checkpoint dispatch with exit codes")
+        Component(cli, "Command Surface", "internal/cli", "Flag parsing and run/orchestrate/ask/daemon/version/verify/verify-checkpoint dispatch with exit codes")
         Component(orchestrator, "Tier-1 Orchestrator", "internal/orchestrator", "Goal → Planner plan → policy spawn-plan gate (pause/resume approval) → per-sub-goal spawn-worker gate + self-repo deny → CONCURRENT dispatch via runtime.Run (one goroutine per sub-goal, all start before any completes, best-effort partial failure, race-safe shared audit chain + PlanStore — task 086) → typed PlanResult over Reporter. Itself contained (exec-sandbox, default-deny egress) and emits a fleet-audit chain across both tiers (task 085). Authors no code; no direct executor import (ADR 042/046/050)")
         Component(runtime, "Default Run Wiring", "internal/runtime", "CLI bootstrap that composes configured Phase 0 adapters")
         Component(supervisor, "Supervisor", "internal/supervisor", "Trusted outside-the-box dispatcher, lifecycle logger, run-record writer, and stable seams")
@@ -134,10 +143,20 @@ C4Component
         Component(statuswriter, "Task Status Writer", "internal/tasksource", "Constrained task status mutation")
         Component(gate, "Verification Gate", "internal/gate", "Ordered blocking checks with structured Verdicts")
         Component(publisher, "Branch Publisher", "internal/publisher", "Pushes verified branches and records PR artifacts")
+        Component(runstore, "Durable Run Journal", "internal/runstore", "Append-only crash-safe run journal with atomic compaction (F-015)")
+        Component(skillSystem, "Skill Registry", "internal/skill", "Governed capability manifests and keyword selection layer above recipes (F-016)")
+        Component(memoryGuardAdapter, "Memory-Guard Adapter", "internal/memoryguard", "Binary IPC adapter leaf for memory-guard with crash-safe DurableStore (F-012)")
+        Component(recipeGeneralTask, "General-Task Recipe", "internal/recipe/generaltask", "Non-coding artifact recipe wiring completer executor, output artifact gate, and artifact result sink")
     }
 
     Rel(main, cli, "Delegates to cli.Main")
     Rel(cli, runtime, "Dispatches run to the default pipeline")
+    Rel(cli, runstore, "Rehydrates in-flight runs in daemon mode")
+    Rel(orchestrator, runstore, "Records run attempts and rehydrates in-flight goals")
+    Rel(orchestrator, skillSystem, "Selects skill via SelectForGoal before recipe selection")
+    Rel(orchestrator, memoryGuardAdapter, "Backs PlanStore with DurableStore[Plan] when configured")
+    Rel(memoryGuardAdapter, memoryGuardBlock, "validate_write / validate_read / verify_delete over Unix socket")
+    Rel(orchestrator, recipeGeneralTask, "Dispatches non-coding goals via general-task recipe")
     Rel(orchestrator, runtime, "Dispatches one worker per sub-goal via runtime.Run, CONCURRENTLY — one goroutine per sub-goal (task 086); reuse, not reimplement")
     Rel(orchestrator, gate, "Selects recipe per sub-goal (recipe.SelectRecipe)")
     Rel(orchestrator, policyGate, "Decides spawn-plan (plan-level) + per-sub-goal spawn-worker (task 085); self-repo deny is fail-closed before the policy call")
@@ -358,9 +377,10 @@ sequenceDiagram
     participant Orch as Tier-1 Orchestrator (contained: exec-sandbox, default-deny egress)
     participant Planner as StructuredPlanner
     participant Policy as policy-engine (spawn-plan / spawn-worker)
-    participant Store as PlanStore (in-memory)
+    participant Store as DurableStore[Plan] (memory-guard)
     participant Audit as audit.Sink (fleet chain)
     participant Reporter as Reporter (outbound channel)
+    participant Skill as skill.SelectForGoal
     participant Recipe as recipe.SelectRecipe
     participant Runtime as runtime.Run (per sub-goal worker)
 
@@ -381,8 +401,10 @@ sequenceDiagram
     Policy-->>Orch: decision
     Orch->>Audit: plan-decided
     alt allow
-        loop each sub-goal — CONCURRENT: one goroutine per sub-goal, joined by WaitGroup (task 086)
-            Orch->>Recipe: SelectRecipe(name)
+        loop each sub-goal: CONCURRENT: one goroutine per sub-goal, joined by WaitGroup (task 086)
+            Orch->>Skill: SelectForGoal(spec, registry, fallback)
+            Skill-->>Orch: Manifest (RecipeName)
+            Orch->>Recipe: SelectRecipe(RecipeName)
             alt recipe found
                 Orch->>Orch: self-repo guard (deny if target_repo/sink == own-repo)
                 Orch->>Policy: Decide(spawn-worker, recipe + target_repo/sink)
@@ -407,7 +429,7 @@ sequenceDiagram
     else require_approval (pause)
         Orch->>Store: Put(plan)
         Orch->>Reporter: Report("Approve? <plan>")
-        Note over Orch,Store: dispatch NOTHING, hold plan in memory
+        Note over Orch,Store: dispatch NOTHING, hold plan in durable memory-guard store (DurableStore)
         Channel-->>Orch: Resume(approval) — verified From=operator,To=orchestrator
         alt role mismatch
             Orch-->>Orch: reject (no dispatch, plan stays pending)

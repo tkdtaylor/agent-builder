@@ -53,7 +53,7 @@ path. Apache-2.0 licensed, part of the Secure Agent Ecosystem.
 **`agy`/Antigravity** — the latter the multi-model successor to the **`gemini` CLI, which
 was deprecated 2026-06-18** (`gemini` is not a live brain; `agy` replaced it).
 
-**Built capabilities through Task 183:** durable run journal (`internal/runstore`), sustained-autonomy retry loop (`RunToCompletion`), durable read/write/delete-gated memory and plan store (`internal/memoryguard`, `DurableStore`, `PlanStore`), background daemon and scheduler (`daemon`, `AGENT_BUILDER_SCHEDULE_PATH`), governed skill registry (`internal/skill`), and general non-coding execution (`general-task` recipe with `CompleterExecutor`).
+**Built capabilities through Task 184:** durable run journal (`internal/runstore`), sustained-autonomy retry loop (`RunToCompletion`), durable read/write/delete-gated memory and plan store (`internal/memoryguard`, `DurableStore`, `PlanStore`), background daemon and scheduler (`daemon`, `AGENT_BUILDER_SCHEDULE_PATH`), governed skill registry (`internal/skill`), and general non-coding execution (`general-task` recipe with `CompleterExecutor`).
 
 **Known missing / forward roadmap:** dynamic external skill file loading, multi-turn non-coding tool loops, autonomous skill-writing loop, and multi-channel notification routing.
 

@@ -12,7 +12,7 @@ import (
 	"github.com/tkdtaylor/agent-builder/internal/supervisor"
 )
 
-// TC-179-01 (a): ConfirmAndPlanToCompletion with maxAttempts=3 where attempt 1 fails
+// TC-179-01a: ConfirmAndPlanToCompletion with maxAttempts=3 where attempt 1 fails
 // and attempt 2 succeeds. Planner is called twice with folded failure text on call 2,
 // and RunStore records Attempt == 2.
 func TestTC179_01a_ConfirmAndPlanToCompletion_RetriesAndPersistsAttempt(t *testing.T) {
@@ -52,7 +52,7 @@ func TestTC179_01a_ConfirmAndPlanToCompletion_RetriesAndPersistsAttempt(t *testi
 	}
 }
 
-// TC-179-01 (b): ConfirmAndPlanToCompletion with WithRequireApproval(true).
+// TC-179-01b: ConfirmAndPlanToCompletion with WithRequireApproval(true).
 // Pauses in StateAwaitingApproval after 1 planner call without looping.
 func TestTC179_01b_ConfirmAndPlanToCompletion_PausesAwaitingApprovalWithoutLooping(t *testing.T) {
 	planner := &countingPlanner{plan: orchestrator.Plan{SubGoals: codingSubGoals("s1")}}

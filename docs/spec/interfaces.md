@@ -781,6 +781,17 @@ func (o *Orchestrator) ResumeFromRecord(ctx context.Context, rec runstore.Record
 var ErrGoalAttemptsExhausted = errors.New("orchestrator: goal attempts exhausted")
 func (o *Orchestrator) RunToCompletion(ctx context.Context, goal supervisor.Task, maxAttempts int) (PlanResult, error)
 
+// Sustained autonomy loop wired into ConfirmAndPlan (ADR 065, task 179). WithGoalMaxAttempts
+// sets the goal-level re-plan attempt budget (default 1). ConfirmAndPlan delegates to
+// ConfirmAndPlanToCompletion, running a bounded re-plan loop up to maxAttempts: on a
+// terminal sub-goal failure it folds failure details into the goal text via FoldGoalText,
+// updates Record.Attempt in RunStore, and re-plans. Full success returns immediately;
+// StateAwaitingApproval and context cancellation return immediately without consuming
+// retry attempts. On exhaustion it escalates once via statusWriter and Reporter and returns
+// ErrGoalAttemptsExhausted.
+func WithGoalMaxAttempts(n int) Option
+func (o *Orchestrator) ConfirmAndPlanToCompletion(ctx context.Context, goal supervisor.Task, maxAttempts int) (PlanResult, error)
+
 // Sub-goal approval resume/abort + timeout escalation (ADR 065, task 171):
 // ResumeApproval resolves a task-170 pending approval, re-dispatching the sub-goal
 // on approved (reusing dispatchOne) or marking it needs-human on !approved, then
@@ -981,17 +992,26 @@ type TamperAwarePlanStore interface {
 
 ### `internal/memoryguard` adapter
 
-Binary IPC adapter leaf for the memory-guard block (ADR 049). The block is `package
-main` (not importable as a Go library); this package speaks its JSON IPC contract via
-per-op subprocess calls (one subprocess per `validate_write` / `verify_delete` /
-`validate_read`).
+Binary IPC adapter leaf for the memory-guard block (ADR 049, Task 181). The block is `package
+main` (not importable as a Go library); this package speaks its JSON IPC contract over Unix
+domain socket IPC or subprocess execution. In production, `realRunner` communicates over
+Unix domain sockets directly (if `binPath` is a socket) or lazily manages a daemon
+(`memory-guard serve --socket <path>`), falling back to per-op subprocess execution.
 
 ```go
 const EnvVarMemoryGuardBin = "AGENT_BUILDER_MEMORY_GUARD_BIN"
 
-var ErrWriteGateDenied error // allow=false from validate_write
+var ErrWriteGateDenied error // allow=false from validate_write, or quarantine/block status
 var ErrTamperDetected  error // confirmed=false OR residue_detected=true from verify_delete
-var ErrReadGateDenied  error // allow=false from validate_read
+var ErrReadGateDenied  error // allow=false from validate_read, or explicit empty content_redacted
+
+// PrincipalIdentity is the typed identity wire shape required by memory-guard (task 181).
+// Unprefixed identities are normalized to "spiffe://agent-builder.local/<id>" with
+// TrustTier "attested".
+type PrincipalIdentity struct {
+    SPIFFEID  string `json:"spiffe_id"`
+    TrustTier string `json:"trust_tier"`
+}
 
 type ExecRunner interface {
     Run(binPath string, reqJSON []byte) ([]byte, error)
@@ -1089,7 +1109,7 @@ func NewFileStore(dir string) (*FileStore, error) // *FileStore implements Store
 
 ### `internal/skill` seam (general skill system)
 
-A stdlib-only leaf that adds a governance/selection layer above `internal/recipe`'s execution strategies (ADR 066, task 176). A skill is a governed capability that DECLARES which `recipe.Recipe` it executes through; the recipe (unchanged) still owns the execution factories. This is the seam only: no runtime path selects skills yet (task 177 registers `coding-agent` as a skill and wires selection into dispatch).
+A stdlib-only leaf that adds a governance/selection layer above `internal/recipe` execution strategies (ADR 066, task 176). A skill is a governed capability that declares which `recipe.Recipe` it executes through; the recipe still owns the execution factories. At runtime, `StructuredPlanner` actively resolves skills via `skill.SelectForGoal` before recipe dispatch (falling back to `DefaultRecipeName`). Four built-in skills are registered at orchestrator init: `coding-agent`, `docs-fix`, `agent-builder-worker`, and `general-task` (tasks 177, 183).
 
 ```go
 type Manifest struct {

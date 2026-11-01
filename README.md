@@ -125,7 +125,7 @@ cancel goal-1              # cancel a goal
 
 Both `orchestrate` and `run` need the operator prerequisites: rootless Podman plus a runtime, the gate toolchain, `git`/`gh` authenticated, and a brain credential (none needed for a local-only registry, see [Running it offline](#running-it-offline)) plus environment configuration. The **[operator guide](docs/operating.md)** walks through setup end to end; [configuration.md](docs/spec/configuration.md) is the exhaustive environment reference.
 
-Other subcommands: `agent-builder daemon`, `agent-builder version`, `agent-builder verify <repo>` (run just the gate against a checkout), and `agent-builder verify-checkpoint` (verify a signed audit checkpoint).
+Other subcommands: `agent-builder version`, `agent-builder verify <repo>` (run just the gate against a checkout), and `agent-builder verify-checkpoint` (verify a signed audit checkpoint).
 
 ### Built-in recipes and skills
 
@@ -138,7 +138,7 @@ Governed skills in `internal/skill` select execution recipes in `internal/recipe
 
 ### General-purpose agent capabilities
 
-Tasks 168 through 183 completed foundational general-purpose capabilities:
+Tasks 164 through 184 completed foundational general-purpose capabilities:
 
 - Durable run journal (`RunStore`, `internal/runstore`) persisting goal, plan, attempt states, and pending approvals across restarts.
 - Sustained autonomy retry loop (`RunToCompletion`) with bounded retry budgets folding terminal sub-goal failure feedback into subsequent attempts.
