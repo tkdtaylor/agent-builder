@@ -208,8 +208,18 @@ func compileHelperBin187(t *testing.T, name, src string) string {
 	return binPath
 }
 
-func newGitGoFixtureWorktree187(t *testing.T) (worktree, gitShim, ghShim string) {
+func newGitGoFixtureWorktree187(t *testing.T) (taskRoot, worktree, gitShim, ghShim string) {
 	t.Helper()
+	taskRoot = t.TempDir()
+	for _, rel := range []string{"docs/plans", "docs/tasks/backlog", "docs/tasks/active", "docs/tasks/completed"} {
+		if err := os.MkdirAll(filepath.Join(taskRoot, rel), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", rel, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(taskRoot, "docs/plans/roadmap.md"), []byte("# Roadmap\n"), 0o644); err != nil {
+		t.Fatalf("write roadmap.md: %v", err)
+	}
+
 	worktree = t.TempDir()
 	if err := os.WriteFile(filepath.Join(worktree, "go.mod"), []byte("module example.com/fixture187\n\ngo 1.22\n"), 0o644); err != nil {
 		t.Fatalf("write go.mod: %v", err)
@@ -242,7 +252,7 @@ func newGitGoFixtureWorktree187(t *testing.T) (worktree, gitShim, ghShim string)
 	if err := os.WriteFile(ghShim, []byte(ghScript), 0o755); err != nil {
 		t.Fatalf("write fake gh: %v", err)
 	}
-	return worktree, gitShim, ghShim
+	return taskRoot, worktree, gitShim, ghShim
 }
 
 func readLoggedSandboxRequests187(t *testing.T, logPath string) []loggedExecSandboxReq187 {
@@ -285,7 +295,7 @@ func TestTC187_01_RuntimeExecutesCLIExecutorsInsideSandboxRunner(t *testing.T) {
 	daemonBin := compileHelperBin187(t, "fake-daemon-187", fakePolicyAndVaultDaemonSrc187)
 
 	t.Run("claude_cli_entry", func(t *testing.T) {
-		worktree, gitShim, ghShim := newGitGoFixtureWorktree187(t)
+		taskRoot, worktree, gitShim, ghShim := newGitGoFixtureWorktree187(t)
 		logPath := filepath.Join(t.TempDir(), "claude-requests.jsonl")
 		t.Setenv("FAKE_EXEC_SANDBOX_LOG_187", logPath)
 
@@ -306,6 +316,7 @@ func TestTC187_01_RuntimeExecutesCLIExecutorsInsideSandboxRunner(t *testing.T) {
 		}
 
 		cfg := Config{
+			TaskRoot:        taskRoot,
 			Worktree:        worktree,
 			ExecSandboxBin:  execSandboxBin,
 			PolicyBin:       daemonBin,
@@ -359,7 +370,7 @@ func TestTC187_01_RuntimeExecutesCLIExecutorsInsideSandboxRunner(t *testing.T) {
 	})
 
 	t.Run("antigravity_cli_entry", func(t *testing.T) {
-		worktree, gitShim, ghShim := newGitGoFixtureWorktree187(t)
+		taskRoot, worktree, gitShim, ghShim := newGitGoFixtureWorktree187(t)
 		logPath := filepath.Join(t.TempDir(), "agy-requests.jsonl")
 		t.Setenv("FAKE_EXEC_SANDBOX_LOG_187", logPath)
 
@@ -380,6 +391,7 @@ func TestTC187_01_RuntimeExecutesCLIExecutorsInsideSandboxRunner(t *testing.T) {
 		}
 
 		cfg := Config{
+			TaskRoot:        taskRoot,
 			Worktree:        worktree,
 			ExecSandboxBin:  execSandboxBin,
 			PolicyBin:       daemonBin,
@@ -440,11 +452,12 @@ func TestTC187_03_GateStepsExecuteAsFreshSandboxInvocations(t *testing.T) {
 
 	execSandboxBin := compileHelperBin187(t, "exec-sandbox", recordingExecSandboxSrc187)
 	daemonBin := compileHelperBin187(t, "fake-daemon-187", fakePolicyAndVaultDaemonSrc187)
-	worktree, gitShim, ghShim := newGitGoFixtureWorktree187(t)
+	taskRoot, worktree, gitShim, ghShim := newGitGoFixtureWorktree187(t)
 	logPath := filepath.Join(t.TempDir(), "gate-requests.jsonl")
 	t.Setenv("FAKE_EXEC_SANDBOX_LOG_187", logPath)
 
 	cfg := Config{
+		TaskRoot:        taskRoot,
 		Worktree:        worktree,
 		ExecSandboxBin:  execSandboxBin,
 		PolicyBin:       daemonBin,
