@@ -7,13 +7,16 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/tkdtaylor/agent-builder/internal/audit"
 	"github.com/tkdtaylor/agent-builder/internal/channel/worker"
 	"github.com/tkdtaylor/agent-builder/internal/envelope"
 	"github.com/tkdtaylor/agent-builder/internal/orchestrator"
+	"github.com/tkdtaylor/agent-builder/internal/recipe"
 	runtimewiring "github.com/tkdtaylor/agent-builder/internal/runtime"
 	"github.com/tkdtaylor/agent-builder/internal/supervisor"
 	"github.com/tkdtaylor/agent-builder/internal/tasksource"
@@ -30,21 +33,117 @@ var generateSealKeyPair = envelope.GenerateKeyPair
 // launching a real sandbox.
 var runWorker = runtimewiring.Run
 
+// nonSealingSink wraps the shared fleet audit.Sink for per-worker Supervisor.Run
+// calls so each worker appends serialized events onto the shared hash chain
+// without prematurely sealing the sink when the first worker finishes (ADR 067,
+// task 188). The orchestrator seals the underlying sink once in cleanup.
+type nonSealingSink struct {
+	inner audit.Sink
+}
+
+func (s nonSealingSink) Append(ev audit.AuditEvent) error {
+	return s.inner.Append(ev)
+}
+
+func (s nonSealingSink) Seal() error {
+	return nil
+}
+
+var (
+	baseWorktreeLocksMu sync.Mutex
+	baseWorktreeLocks   = make(map[string]*sync.Mutex)
+)
+
+// lockBaseWorktree acquires and returns the process-wide mutex for a base git
+// worktree so concurrent git worktree add/remove/prune metadata calls against
+// the same .git directory do not race on .git/config.lock or .git/worktrees.
+// Worker execution itself runs outside this lock.
+func lockBaseWorktree(baseWorktree string) *sync.Mutex {
+	key := filepath.Clean(baseWorktree)
+	baseWorktreeLocksMu.Lock()
+	mu, ok := baseWorktreeLocks[key]
+	if !ok {
+		mu = &sync.Mutex{}
+		baseWorktreeLocks[key] = mu
+	}
+	baseWorktreeLocksMu.Unlock()
+	mu.Lock()
+	return mu
+}
+
+// prepareSubGoalWorktree provisions an isolated workspace per dispatched sub-goal
+// (ADR 067, task 188):
+//   - Completer-mode recipes (e.g. general-task) always allocate a dedicated
+//     os.MkdirTemp directory so base.Worktree is never mutated or shared.
+//   - Coding recipes allocate an ephemeral detached git worktree
+//     (git -C <baseWorktree> worktree add --detach <subWorktree> HEAD) removed on
+//     teardown (git worktree remove --force + os.RemoveAll). When base.Worktree is
+//     empty or is a non-git test fixture directory without .git/HEAD, it preserves
+//     base.Worktree unchanged so unit-test fixtures continue to work.
+func prepareSubGoalWorktree(ctx context.Context, sub orchestrator.SubGoal, base runtimewiring.Config) (string, func(), error) {
+	noop := func() {}
+	if r, err := recipe.SelectRecipe(sub.RecipeName); err == nil && r.BlockWiring != nil && r.BlockWiring["executor_mode"] == "completer" {
+		tmpDir, err := os.MkdirTemp("", "agent-builder-general-*")
+		if err != nil {
+			return "", noop, fmt.Errorf("orchestrate dispatch: create temp worktree for %q: %w", sub.Task.ID, err)
+		}
+		cleanup := func() {
+			_ = os.RemoveAll(tmpDir)
+		}
+		return tmpDir, cleanup, nil
+	}
+
+	baseWorktree := strings.TrimSpace(base.Worktree)
+	if baseWorktree == "" {
+		return "", noop, nil
+	}
+	if _, err := os.Stat(filepath.Join(baseWorktree, ".git")); err != nil {
+		return baseWorktree, noop, nil
+	}
+	if err := exec.CommandContext(ctx, "git", "-C", baseWorktree, "rev-parse", "--verify", "HEAD").Run(); err != nil {
+		return baseWorktree, noop, nil
+	}
+
+	parentDir, err := os.MkdirTemp("", "agent-builder-worktree-*")
+	if err != nil {
+		return "", noop, fmt.Errorf("orchestrate dispatch: create worktree temp dir for %q: %w", sub.Task.ID, err)
+	}
+	subWorktree := filepath.Join(parentDir, filepath.Base(parentDir))
+
+	wtMu := lockBaseWorktree(baseWorktree)
+	addCmd := exec.CommandContext(ctx, "git", "-C", baseWorktree, "worktree", "add", "--detach", subWorktree, "HEAD")
+	out, addErr := addCmd.CombinedOutput()
+	wtMu.Unlock()
+	if addErr != nil {
+		_ = os.RemoveAll(parentDir)
+		return "", noop, fmt.Errorf("orchestrate dispatch: git worktree add for %q: %w (%s)", sub.Task.ID, addErr, strings.TrimSpace(string(out)))
+	}
+
+	cleanup := func() {
+		mu := lockBaseWorktree(baseWorktree)
+		defer mu.Unlock()
+		_ = exec.Command("git", "-C", baseWorktree, "worktree", "remove", "--force", subWorktree).Run()
+		_ = os.RemoveAll(parentDir)
+		_ = exec.Command("git", "-C", baseWorktree, "worktree", "prune").Run()
+	}
+	return subWorktree, cleanup, nil
+}
+
 // newTransportDispatch returns the live DispatchFunc for the orchestrate path. It
 // round-trips every sub-goal through the worker envelope transport (ADR 048) before
 // declaring the dispatch done:
 //
 //  1. Seal+sign the work-item and replay-check it against the ONE shared
-//     work-item-direction ReplayCache (083 SEC-001) — a replayed work-item nonce is
+//     work-item-direction ReplayCache (083 SEC-001) - a replayed work-item nonce is
 //     rejected with envelope.ErrReplay and the worker never runs.
 //  2. Run the worker through the existing per-worker runtime assembly (runtime.Run).
 //  3. Seal+sign the worker's result and replay-check it against the ONE shared
-//     result-direction ReplayCache (083 SEC-001) — closing the replay window on the
+//     result-direction ReplayCache (083 SEC-001) - closing the replay window on the
 //     return path too. Both caches are long-lived (one per direction), never
 //     reconstructed per dispatch.
 //
 // The X25519 seal keys for the in-process v1 wire (ADR 048) are generated once at
-// assembly time — the seal layer provides confidentiality + tamper-evidence on the
+// assembly time - the seal layer provides confidentiality + tamper-evidence on the
 // in-process hop; the long-lived, file-backed, fail-closed-checked key is the
 // Ed25519 signing key (signingKey), which is what 083 SEC-003 guards.
 //
@@ -92,14 +191,14 @@ func newTransportDispatch(signingKey ed25519.PrivateKey, workItemCache, resultCa
 	})
 
 	dispatch := orchestrator.DispatchFunc(func(ctx context.Context, sub orchestrator.SubGoal, base runtimewiring.Config) error {
-		// Fail fast: a blank task ID or Spec is a hard error — dispatching an
+		// Fail fast: a blank task ID or Spec is a hard error - dispatching an
 		// empty goal would silently no-op the worker and produce a false-OK result
 		// (ADR 055 seam 2, task 119 TC-003; interacts with task 120 honest-result).
 		if sub.Task.ID == "" {
-			return fmt.Errorf("orchestrate dispatch: sub-goal has blank Task.ID — refusing to dispatch an empty goal")
+			return fmt.Errorf("orchestrate dispatch: sub-goal has blank Task.ID - refusing to dispatch an empty goal")
 		}
 		if sub.Task.Spec == "" {
-			return fmt.Errorf("orchestrate dispatch: sub-goal %q has blank Task.Spec — refusing to dispatch an empty goal", sub.Task.ID)
+			return fmt.Errorf("orchestrate dispatch: sub-goal %q has blank Task.Spec - refusing to dispatch an empty goal", sub.Task.ID)
 		}
 
 		env, err := workItemSender.DispatchWorkItem(sub.Task)
@@ -110,23 +209,31 @@ func newTransportDispatch(signingKey ed25519.PrivateKey, workItemCache, resultCa
 		if _, err := workItemReceiver.ReceiveWorkItem(env); err != nil {
 			return fmt.Errorf("orchestrate dispatch: verify work-item for %q: %w", sub.Task.ID, err)
 		}
-		// Transport accepted the work-item — run the worker through the existing
-		// per-worker runtime assembly (the orchestrator never reimplements it). The
-		// per-goal cancel context (ADR 054 §5, task 116) is threaded into runtime.Run
-		// so a `cancel <goalID>` tears down this in-flight worker via the run-loop's
-		// case <-ctx.Done(): arm (the same box.Kill/Teardown path as the timeout).
-		//
-		// DispatchedTask seeds the worker's goal source (ADR 055 seam 2, task 119):
-		// the worker uses singleTaskSource{sub.Task} instead of reading task files
-		// from TaskRoot, so the dispatched goal drives execution.
-		cfg := base
-		cfg.RecipeName = sub.RecipeName
-		cfg.DispatchedTask = &sub.Task
-		runErr := runWorker(ctx, cfg, io.Discard)
+
+		// Transport accepted the work-item - run the worker inside an isolated
+		// per-sub-goal worktree (or dedicated temp directory for completer recipes)
+		// and pass a non-sealing view of the shared fleet audit sink.
+		runErr := func() error {
+			subWorktree, cleanupWorktree, wtErr := prepareSubGoalWorktree(ctx, sub, base)
+			if wtErr != nil {
+				return wtErr
+			}
+			defer cleanupWorktree()
+
+			cfg := base
+			cfg.RecipeName = sub.RecipeName
+			taskCopy := sub.Task
+			cfg.DispatchedTask = &taskCopy
+			cfg.Worktree = subWorktree
+			if sink != nil && cfg.AuditSink == nil {
+				cfg.AuditSink = nonSealingSink{inner: sink}
+			}
+			return runWorker(ctx, cfg, io.Discard)
+		}()
 
 		// Seal+sign the worker's REAL result (ADR 055 seam 3, task 120): OK only
 		// when the worker returned nil. Any error (gate failure, executor failure,
-		// or an idle/no-op run) is carried as OK:false — never masked as a success.
+		// or an idle/no-op run) is carried as OK:false - never masked as a success.
 		result := supervisor.Result{OK: runErr == nil}
 
 		// Replay-check the worker's result envelope against the SHARED result cache,
@@ -162,7 +269,7 @@ func newTransportDispatch(signingKey ed25519.PrivateKey, workItemCache, resultCa
 // fallback so the orchestrator's approval/result reports are never silently dropped).
 //
 // Concurrency (ADR 054 §1, task 112): the async control plane shares ONE Reporter
-// across all concurrent goal actors — each actor's dispatchPlan calls Report. A
+// across all concurrent goal actors - each actor's dispatchPlan calls Report. A
 // plain io.Writer is not safe for concurrent writes, so Report serializes on a
 // mutex. The writer is shared, but each Report is one atomic line.
 type logReporter struct {
@@ -195,10 +302,9 @@ const (
 	EnvGoalRepo = "AGENT_BUILDER_GOAL_REPO"
 )
 
-// filepathJoinTemp joins name onto the OS temp dir (small helper to keep the
-// orchestrate.go import set minimal).
-func filepathJoinTemp(name string) string {
-	return filepath.Join(os.TempDir(), name)
+// filepathJoin joins path elements (small helper to keep orchestrate.go's import set minimal).
+func filepathJoin(elem ...string) string {
+	return filepath.Join(elem...)
 }
 
 // reporterStatusWriter implements loop.StatusWriter by routing status reports

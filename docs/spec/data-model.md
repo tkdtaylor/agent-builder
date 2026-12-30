@@ -21,9 +21,10 @@ it produces or mutates live in files outside the process and are owned as follow
 
 | Durable artifact | Owner / writer | Format & location | Documented in |
 |---|---|---|---|
-| RunRecord | `internal/supervisor` (single host-side writer per run) | NDJSON file at the configured `RunRecordPath` | [Wire / interchange formats](#wire--interchange-formats) below |
-| Task `**Status:**` markers | `tasksource.StatusWriter` (constrained single-line mutation) | The target repo's `docs/tasks/*.md` files | [In-memory state → Task Source](#state-task-source) (`WritableStatus`) |
-| Audit chain | the external **audit-trail block**, appended via `audit.BlockSink` | JSONL hash chain at the configured logfile; the block owns the on-disk format | [In-memory state → Audit Sink Seam](#state-audit-sink-seam) |
+| RunRecord | `internal/supervisor` (single mutex-guarded host-side writer per run) | `0600` NDJSON file at the configured `RunRecordPath` | [Wire / interchange formats](#wire--interchange-formats) below |
+| Task `**Status:**` markers | `tasksource.StatusWriter` (constrained single-line mutation) | The target repo's `docs/tasks/*.md` files | [In-memory state -> Task Source](#state-task-source) (`WritableStatus`) |
+| Audit chain | the external **audit-trail block**, appended via mutex-serialized `audit.BlockSink` | `0600` JSONL hash chain at the configured logfile; the block owns the on-disk format | [In-memory state -> Audit Sink Seam](#state-audit-sink-seam) |
+| Router quota state | `internal/router` (`SaveState` / `MergeAndSaveState`) | `0600` JSON map of entry `usage`, `status`, and `reset_at` written atomically (temp-file + `fsync` + `os.Rename`) at `AGENT_BUILDER_ROUTER_STATE_PATH` | [In-memory state -> Executor Registry](#state-executor-registry) |
 
 agent-builder holds only the **typed writer seam** for each — never a schema it owns.
 A new durable artifact (a real datastore, an index, a cache) would be documented here
@@ -343,10 +344,10 @@ An int enum representing the type of inbound operator message:
 
 ### State: Default Run Wiring
 
-- **Shape:** `runtime.Config` stores the task root, target worktree, Claude CLI executable, Claude token, sandbox-runtime executable, optional RunRecord path, supervisor timeout, max-attempt bound, publish remote, git/GitHub CLI paths, and optional publication tokens for one `agent-builder run` invocation.
-- **Owner:** `internal/cli` calls `runtime.RunFromEnv` for the default `run` subcommand path. Tests may construct `runtime.Config` directly or invoke the binary with fake process shims.
+- **Shape:** `runtime.Config` stores the task root, target worktree, Claude CLI executable, Claude token, containment launcher, optional RunRecord path, optional shared `AuditSink`, optional `RouterStatePath`, supervisor timeout, max-attempt bound, publish remote, git/GitHub CLI paths, and optional publication tokens for one `agent-builder run` invocation.
+- **Owner:** `internal/cli` calls `runtime.RunFromEnv` for the default `run` subcommand path and `newTransportDispatch` for `orchestrate`/`daemon` worker dispatches. Tests may construct `runtime.Config` directly or invoke the binary with fake process shims.
 - **Lifetime:** process-local; parsed once per CLI invocation and discarded after the run returns.
-- **Concurrency rules:** one invocation owns one selected task and one configured worktree. Concurrent runs require external branch/worktree isolation.
+- **Concurrency rules:** one invocation owns one selected task and one configured worktree. In `orchestrate`/`daemon`, `newTransportDispatch` provisions an isolated detached `git worktree` per coding sub-goal (`git worktree add --detach` / `remove --force`) or a dedicated `os.MkdirTemp` directory per completer-mode sub-goal, injects a non-sealing view of the single shared `audit.Sink`, allocates per-invocation temporary Unix sockets for `vault` and `policy-engine` when socket paths are unset, and serializes `RouterStatePath` quota updates via `Router.MergeAndSaveState`.
 - **Bounds:** one invocation selects at most one ready task. If no task is ready, it returns idle before creating a box, running an Executor, or publishing a branch.
 
 #### Value: `runtime.Config`
@@ -358,8 +359,10 @@ TaskRoot        string           root containing roadmap and task files
 Worktree        string           target repo worktree for Executor, Gate, and sandbox probe
 ClaudeCLI       string           executable path/name; blank environment defaults to claude
 ClaudeToken     string           token injected as ANTHROPIC_API_KEY
-SandboxRuntime  string           srt executable path/name for sandbox-runtime adapter
-RunRecordPath   string           optional NDJSON output path
+SandboxRuntime  string           deprecated srt field (rejected fail-fast if set)
+RunRecordPath   string           optional 0600 NDJSON output path
+RouterStatePath string           optional 0600 JSON router quota state path (atomic temp+fsync+rename)
+AuditSink       audit.Sink       optional shared audit.Sink injected by orchestrate/daemon (non-sealing worker view)
 RunTimeout      time.Duration    explicit wall-clock bound for one supervisor run
 MaxAttempts     int              non-negative retry attempt bound
 PublishRemote   string           git remote name or URL used for branch push
@@ -644,10 +647,10 @@ Trace          TraceRecorder         optional producer-consumer trace sink
 ### State: Audit Sink Seam
 
 - **Shape:** `internal/audit` owns a typed, closed-enum `AuditAction` constant set, the `AuditEvent` value type, the `Sink` interface, the `BlockSink` production CLI adapter, and the in-process `FakeSink`. Supervisor wiring (task 041) is a separate component.
-- **Owner:** supervisor-side wiring constructs a `Sink` and passes it through the seam. Tests use `FakeSink`.
-- **Lifetime:** process-local per run. No event or seal is persisted by the seam itself; persistence is the responsibility of the `BlockSink` production implementation, which appends to the audit-trail block's JSONL log file via subprocess.
-- **Concurrency rules:** no internal synchronization is provided by `FakeSink` or `BlockSink`. Callers must serialize access or supply their own locking.
-- **Isolation:** `internal/audit` is a strict leaf package — it imports no executor, LLM, or web-fetch packages (enforced by the F-005 fitness check, task 042).
+- **Owner:** supervisor-side or orchestrator-side wiring constructs a `Sink` and passes it through the seam. Tests use `FakeSink`.
+- **Lifetime:** process-local per run (or shared across one `orchestrate`/`daemon` process lifetime, wrapped in a `nonSealingSink` per worker and sealed once on orchestrator cleanup). Persistence is owned by `BlockSink`, which appends to the audit-trail block's `0600` JSONL log file via subprocess.
+- **Concurrency rules:** `BlockSink` and `FakeSink` guard `Append` and `Seal` with an internal `sync.Mutex`, serializing concurrent orchestrator and worker events onto a single hash chain without overlapping `audit-trail emit` subprocesses (tasks 086 and 188).
+- **Isolation:** `internal/audit` is a strict leaf package - it imports no executor, LLM, or web-fetch packages (enforced by the F-005 fitness check, task 042).
 
 #### Value: `audit.AuditAction` (closed enum)
 
@@ -705,15 +708,16 @@ Launcher          string    containment launcher path (containment events)
 Branch            string    executor-produced branch (publish events)
 Remote            string    git remote used for publication (publish events)
 Attempt           int       1-based attempt number (attempt/escalate events)
-PolicyDecision    string    policy engine decision string — "allow", "deny", or "require_approval" (policy-decision events; task 073)
-PolicyReason      string    human-readable reason from the policy engine response (policy-decision events; task 073)
-Reason            string    free-text reason for rejection or diagnostic events, e.g. "unknown_key", "replay_detected", "decryption_failed", "armor_blocked", "role_mismatch" (channel-reject events; task 080), "policy_transport_error" (policy-decision events on a Decide transport/parse failure; task 166)
+PolicyDecision    string    policy engine decision string: "allow", "deny", or "require_approval" (policy-decision and plan/spawn-decided events; tasks 073, 085, 188)
+PolicyReason      string    human-readable reason from the policy engine response (policy-decision events; tasks 073, 188)
+Reason            string    free-text reason for rejection or diagnostic events, e.g. "unknown_key", "replay_detected", "decryption_failed", "armor_blocked", "role_mismatch", "policy_transport_error" (tasks 080, 166, 188)
+TamperDetected    bool      true when memory-guard delete-verify reports tamper (ActionTamper; tasks 084, 188)
 ```
 
-- **Identity:** embedded in `AuditEvent`; carries only the non-zero fields relevant to the action. `PolicyDecision` and `PolicyReason` are set only for `ActionPolicyDecision` events; `Reason` is set for `ActionChannelReject` events and, since task 166, for an `ActionPolicyDecision` event emitted on a Decide transport/parse failure (`"policy_transport_error"`, distinguishing a fail-closed deny from a policy-authored deny); it is zero-valued on all other event types.
+- **Identity:** embedded in `AuditEvent`; carries only the non-zero fields relevant to the action.
 - **Lifecycle:** constructed at the call site with named fields (no `map[string]any`).
-- **Channel-reject note:** `ActionChannelReject` events are emitted to the `audit.Sink` seam by secure channel implementations (Telegram adapter in task 080, orchestrator↔worker transport in task 083). Serialization of `Reason` to the audit-trail block's CLI format is deferred to orchestrator integration (task 081) — no live `BlockSink` path today silently drops the field.
-- **`role_mismatch` reason (task 098 for the worker transport, task 163 for the Telegram leaf):** emitted when a verified/decrypted envelope's declared `From`/`To` roles do not match the expected direction — `orchestrator.Receiver.verifyOpen` on the orchestrator↔worker transport, and `telegram.Adapter`'s envelope-mode inbound path (`From == "operator" && To == "orchestrator"` expected). Distinct from `"envelope_rejected"`/the `VerifyAndOpen` classification reasons, which fire on a cryptographic failure — `role_mismatch` fires on an otherwise VALID envelope carrying the wrong declared roles (defense-in-depth beyond key separation alone).
+- **BlockSink serialization (task 188):** `BlockSink` preserves `PolicyDecision` (or `"tamper_detected"` when `TamperDetected` is true) in `-decision` and appends non-empty `policy_reason=<...>`, `reason=<...>`, and `tamper_detected=true` segments to `-target` so no policy, channel-reject, or tamper detail is dropped on the CLI path.
+- **`role_mismatch` reason (task 098 for the worker transport, task 163 for the Telegram leaf):** emitted when a verified/decrypted envelope's declared `From`/`To` roles do not match the expected direction (`orchestrator.Receiver.verifyOpen` on the worker transport and `telegram.Adapter`'s envelope-mode inbound path, `From == "operator" && To == "orchestrator"` expected). Distinct from cryptographic verification failures (`role_mismatch` fires on an otherwise valid envelope carrying the wrong declared roles).
 
 #### Value: `audit.AuditVerdict`
 
@@ -756,13 +760,13 @@ Message     string    human-readable message from the block's verify response
 
 #### Component: `audit.BlockSink`
 
-- **Shape:** `*audit.BlockSink` implements `audit.Sink` by mapping each `AuditEvent` onto one `audit-trail emit` CLI subprocess call. The block owns the on-disk chain format (JSONL, SHA-256 hash chain, RFC 8785 canonicalization, genesis sentinel); agent-builder owns only the typed-event→argv mapping.
+- **Shape:** `*audit.BlockSink` implements `audit.Sink` by mapping each `AuditEvent` onto one mutex-serialized `audit-trail emit` CLI subprocess call. The block owns the on-disk chain format (JSONL, SHA-256 hash chain, RFC 8785 canonicalization, genesis sentinel); agent-builder owns only the typed-event->argv mapping and `0600` logfile permission tightening (`auditSinkFromEnv` / `newBlockSink`).
 - **Construction:** `audit.NewBlockSink(binPath, logfile)` for production; `audit.NewBlockSinkWithRunner(logfile, runner)` for tests (injectable `ExecRunner` seam records argv without I/O).
-- **Frozen CLI contract:** `docs/CONTRACT.md` in `github.com/tkdtaylor/audit-trail`. The on-disk chain format is owned entirely by the block and is not documented here — see the contract file for the authoritative format.
+- **Frozen CLI contract:** `docs/CONTRACT.md` in `github.com/tkdtaylor/audit-trail`. The on-disk chain format is owned entirely by the block and is not documented here - see the contract file for the authoritative format.
 - **Sealed state:** after `Seal()`, further `Append` calls return `ErrAfterSeal`; `Seal` is idempotent.
 - **Error handling:** missing/non-executable binary, non-zero block exit, or unparseable `{seq,hash}` response each produce a non-nil named error; the adapter never degrades to a silent no-op when a logfile path is configured.
 
-#### Mapping: `AuditEvent` → `audit-trail emit` CLI argv (v0 CLI path)
+#### Mapping: `AuditEvent` -> `audit-trail emit` CLI argv (v0 CLI path)
 
 The v0 transport is a CLI subprocess per event. The IPC-socket transport (`audit-trail serve --socket`) is deferred per ADR 026 Option B and is not part of this mapping.
 
@@ -770,17 +774,17 @@ The v0 transport is a CLI subprocess per event. The IPC-socket transport (`audit
 |---|---|---|
 | `Action` (enum string) | `-action <verb>` | e.g. `containment`, `pick`, `attempt`, `verify`, `publish`, `escalate`, `finish` |
 | constant `"agent-builder"` + `"/" + RunID` | `-actor <id>` | emitting identity + run correlation |
-| launcher / task id / branch@remote | `-target <resource>` | resource the action touched; see target derivation below |
-| `Verdict` (verify) / `Outcome` (finish) | `-decision <d>` | only emitted when the event carries a verdict or outcome; absent for all other actions |
-| `-logfile <path>` | `-logfile <path>` | JSONL log file path; block appends and reconstructs chain state on open |
+| launcher / task id / branch@remote (+ optional detail suffixes) | `-target <resource>` | resource the action touched; appends `;policy_reason=...`, `;reason=...`, and `;tamper_detected=true` when non-empty (task 188) |
+| `Verdict` / `Outcome` / `Detail.PolicyDecision` / `"tamper_detected"` | `-decision <d>` | emitted when the event carries a verdict, outcome, policy decision, or `TamperDetected=true`; absent for all other actions |
+| `-logfile <path>` | `-logfile <path>` | `0600` JSONL log file path; block appends and reconstructs chain state on open |
 
 **Target derivation:**
 
-| Action | `-target` value |
+| Action | `-target` base value (before optional `;policy_reason=...;reason=...;tamper_detected=true` suffixes) |
 |---|---|
 | `containment` | `Detail.Launcher` (e.g. `podman`) |
 | `publish` | `Detail.Branch + "@" + Detail.Remote` |
-| all others | `"task/" + TaskID` |
+| all others | `"task/" + TaskID` (or `string(Action)` when `TaskID` is empty) |
 
 **Deferred fields (IPC transport, not v0 CLI):**
 
@@ -992,7 +996,7 @@ run_finished    outcome; error when outcome is failed or timed-out
 ```
 
 - **Outcome values:** `completed`, `failed`, and `timed-out`. `timed-out` means the configured supervisor wall-clock deadline expired and the supervisor attempted to kill the containment box before deterministic teardown.
-- **Durability rule:** the supervisor writes stream events while `RunInside` is active, writes `run_finished`, closes the file, and only then tears down the created box. The default run wiring writes command/stdout/stderr stream events for selected task, Executor attempt, Gate verification, passing Gate summary, produced branch, Gate failure detail, and terminal finish evidence.
+- **Durability and permission rule:** the supervisor opens/tightens the RunRecord file with `0600` permissions (`openRunRecord`), writes mutex-serialized stream events while `RunInside` is active, writes `run_finished`, acquires the writer mutex on `Close()`, and only then tears down the created box. The default run wiring writes command/stdout/stderr stream events for selected task, Executor attempt, Gate verification, passing Gate summary, produced branch, Gate failure detail, and terminal finish evidence.
 - **Example:**
 
 ```ndjson
@@ -1047,7 +1051,8 @@ type it constrains.
 - Armor adapter invocation failure, timeout, non-zero process exit, malformed JSON, malformed decision string, or explicit armor error response maps to an ingestion `block` decision.
 - Retry policy `MaxAttempts` is non-negative; negative values fail validation.
 - Retry escalation writes only `needs-human` through the constrained task status-writer seam after exhausted failures.
-- A configured RunRecord is host-side and durable: stream events are written during `RunInside`, the terminal outcome is written, and the file is closed before containment teardown.
+- A configured RunRecord is host-side, `0600`, and durable: stream events are written during `RunInside`, the terminal outcome is written, and the file is closed under mutex before containment teardown.
 - A default runtime configuration selects at most one task and fails missing required configuration before Executor attempt.
 - `audit.VerifyResult.Valid == true` implies `TamperedAt == nil`; the block never reports both intact and a tampered sequence number simultaneously.
 - `audit.ErrVerifierUnavailable` and `audit.VerifyResult{Valid: false}` are mutually exclusive: the error path means no verdict was produced; the `Valid == false` path means the block produced and reported a tamper verdict.
+- Router quota state files (`Router.SaveState` and `Router.MergeAndSaveState`) are written atomically (`0600` temp-file + `fsync` + `os.Rename`), and concurrent in-process worker dispatches serialize read-modify-write deltas per path so `Usage` increments are never lost or observed torn.

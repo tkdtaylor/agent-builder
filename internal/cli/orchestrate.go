@@ -471,10 +471,9 @@ func assembleOrchestrate(config Config, ov assembleOverrides) (orchestrateConfig
 		planner = p
 	}
 
-	// 5. AuditSink — one sink shared between the orchestrator and the workers it
-	//    dispatches (ADR 050 §4). Constructed from the same env vars as the run path.
+	// 5. AuditSink - one sink shared between the orchestrator and the workers it
+	//    dispatches (ADR 050 §4, ADR 067). Constructed from the same env vars as the run path.
 	auditSink := ov.auditSink
-	cleanup := noop
 	if auditSink == nil {
 		sink, err := auditSinkFromEnv()
 		if err != nil {
@@ -485,13 +484,23 @@ func assembleOrchestrate(config Config, ov assembleOverrides) (orchestrateConfig
 
 	// 6. PolicyClient + daemon lifecycle (ADR 050 §1, fail-closed).
 	pol := ov.policyClient
+	stopPolicy := noop
 	if pol == nil {
 		client, stop, err := policyClientFromEnv(logger)
 		if err != nil {
+			if auditSink != nil {
+				_ = auditSink.Seal()
+			}
 			return orchestrateConfig{}, noop, err
 		}
 		pol = client
-		cleanup = stop
+		stopPolicy = stop
+	}
+	cleanup := func() {
+		stopPolicy()
+		if auditSink != nil {
+			_ = auditSink.Seal()
+		}
 	}
 
 	// 7. Base runtime.Config from env (reuses the run path's contract).
@@ -602,6 +611,7 @@ func assembleOrchestrate(config Config, ov assembleOverrides) (orchestrateConfig
 		var gmaErr error
 		goalMaxAttempts, gmaErr = parseGoalMaxAttempts(getenv)
 		if gmaErr != nil {
+			cleanup()
 			return orchestrateConfig{}, noop, gmaErr
 		}
 	}
@@ -661,6 +671,7 @@ func assembleOrchestrate(config Config, ov assembleOverrides) (orchestrateConfig
 		if dir := strings.TrimSpace(getenv(EnvRunStoreDir)); dir != "" {
 			fs, rserr := runstore.NewFileStore(dir)
 			if rserr != nil {
+				cleanup()
 				return orchestrateConfig{}, noop, fmt.Errorf("orchestrate: run store: %w", rserr)
 			}
 			runStore = fs
@@ -1068,9 +1079,10 @@ func (a *routerResolverAdapter) Resolve(_ context.Context, spec router.RoutingSp
 
 // auditSinkFromEnv constructs the shared audit.Sink from AGENT_BUILDER_AUDIT_RECORD
 // + AGENT_BUILDER_AUDIT_BIN, the same env contract the run path uses. When
-// AGENT_BUILDER_AUDIT_RECORD is unset, the sink is nil (no audit chain configured) —
+// AGENT_BUILDER_AUDIT_RECORD is unset, the sink is nil (no audit chain configured) -
 // the orchestrator tolerates a nil sink for benign events but fails closed on deny
-// events (emitFleetEventForDeny).
+// events (emitFleetEventForDeny). When set, the record file is created/verified
+// writable and tightened to 0600 before dispatch.
 func auditSinkFromEnv() (audit.Sink, error) {
 	recordPath := strings.TrimSpace(os.Getenv(runtimewiring.EnvAuditRecord))
 	if recordPath == "" {
@@ -1080,46 +1092,52 @@ func auditSinkFromEnv() (audit.Sink, error) {
 	if err != nil {
 		return nil, fmt.Errorf("orchestrate: resolve audit binary: %w", err)
 	}
+	file, err := os.OpenFile(recordPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("orchestrate: %s %q is not writable: %w", runtimewiring.EnvAuditRecord, recordPath, err)
+	}
+	if err := os.Chmod(recordPath, 0o600); err != nil {
+		_ = file.Close()
+		return nil, fmt.Errorf("orchestrate: %s %q permissions could not be tightened to 0600: %w", runtimewiring.EnvAuditRecord, recordPath, err)
+	}
+	if err := file.Close(); err != nil {
+		return nil, fmt.Errorf("orchestrate: close %s %q: %w", runtimewiring.EnvAuditRecord, recordPath, err)
+	}
 	return audit.NewBlockSink(binPath, recordPath), nil
 }
 
-// policyClientFromEnv constructs the PolicyClient and (when a daemon is started)
+// policyClientFromEnv constructs the PolicyClient and (when daemons are started)
 // returns a stop func. When AGENT_BUILDER_POLICY_BIN is unset, a fail-closed
 // always-deny client is returned: the orchestrate path requires an explicit policy
 // engine to permit a spawn, mirroring the spawn-decided deny-on-error invariant.
 //
 // When a policy binary IS configured, a *planScopedPolicy is returned. It does NOT
-// start the daemon at assembly time (no plan exists yet): the daemon is launched —
-// with the plan-derived allow set (ADR 055 seam 1, task 122) — the first time the
-// orchestrator hands it an admitted plan via ConfigureForPlan. Until then every
-// Decide is fail-closed deny (no daemon, no allow). The optional deployment base
-// allow (AGENT_BUILDER_POLICY_ALLOW) intersects the plan-derived set so deployment
-// can only narrow, never widen, what a plan authorizes.
+// start a daemon at assembly time (no plan exists yet): each plan gets its own
+// GoalID-isolated daemon launched with the plan-derived allow set (ADR 055 seam 1,
+// ADR 067) when ConfigureForPlan runs. Until then every Decide is fail-closed deny.
 func policyClientFromEnv(logger *slog.Logger) (orchestrator.PolicyClient, func(), error) {
 	binPath := strings.TrimSpace(os.Getenv(runtimewiring.EnvPolicyBin))
 	if binPath == "" {
-		logger.Warn("policy engine not configured — orchestrate denies all spawns (fail-closed)",
+		logger.Warn("policy engine not configured - orchestrate denies all spawns (fail-closed)",
 			"missing_config", runtimewiring.EnvPolicyBin)
 		return denyAllPolicy{}, func() {}, nil
 	}
 
 	socketPath := strings.TrimSpace(os.Getenv(runtimewiring.EnvPolicySocket))
-	if socketPath == "" {
-		socketPath = filepathJoinTemp(fmt.Sprintf("agent-builder-orchestrate-policy-%d.sock", os.Getpid()))
-	}
 
 	psp := &planScopedPolicy{
 		binPath:    binPath,
 		socketPath: socketPath,
 		base:       parseAllowBase(os.Getenv(runtimewiring.EnvPolicyAllow)),
 		newDaemon:  startPolicyDaemon,
+		plans:      make(map[string]*planDaemonEntry),
 	}
 	return psp, psp.stop, nil
 }
 
 // parseAllowBase parses the comma-separated AGENT_BUILDER_POLICY_ALLOW deployment
 // base into a trimmed, empty-dropped slice. A whitespace-only or empty value yields
-// nil (no base → no narrowing).
+// nil (no base -> no narrowing).
 func parseAllowBase(raw string) []string {
 	var out []string
 	for _, part := range strings.Split(raw, ",") {
@@ -1133,7 +1151,7 @@ func parseAllowBase(raw string) []string {
 // effectiveAllow computes the policy-daemon allow set for a plan: the plan-derived
 // resources (Plan.AllowedResources) when the deployment base is empty/whitespace-only,
 // else the INTERSECTION of the plan-derived set with the base. The deployment base
-// can only NARROW — it never adds a resource the plan did not declare, and the plan
+// can only NARROW - it never adds a resource the plan did not declare, and the plan
 // can never widen beyond the base. The result preserves the plan-derived ordering
 // (deterministic: goal ID first, then recipe names and task IDs in sub-goal order).
 //
@@ -1179,65 +1197,132 @@ func startPolicyDaemon(binPath, socketPath string, allow []string) (policyDaemon
 	return daemon, nil
 }
 
-// planScopedPolicy is the orchestrate-path PolicyClient that owns the policy daemon
-// lifecycle and feeds it the PLAN-DERIVED allow set (ADR 055 seam 1, task 122). It
-// implements orchestrator.PlanScoper: the orchestrator calls ConfigureForPlan with
-// the admitted plan before issuing that plan's decisions, and planScopedPolicy
-// (re)starts the daemon with effectiveAllow(plan, base) so the independent engine
-// ALLOWS exactly the resources the plan declared.
+type planDaemonEntry struct {
+	daemon     policyDaemon
+	client     *policy.PolicyClient
+	socketPath string
+	sockDir    string
+	lastSet    string
+}
+
+func (e *planDaemonEntry) stop() {
+	if e == nil {
+		return
+	}
+	if e.daemon != nil {
+		_ = e.daemon.Stop()
+		e.daemon = nil
+	}
+	e.client = nil
+	if e.sockDir != "" {
+		_ = os.RemoveAll(e.sockDir)
+		e.sockDir = ""
+	}
+}
+
+// planScopedPolicy is the orchestrate-path PolicyClient that owns per-plan policy
+// daemon lifecycles and feeds each plan's daemon its PLAN-DERIVED allow set
+// (ADR 055 seam 1, ADR 067, tasks 122 and 188). It implements both
+// orchestrator.PlanScoper and orchestrator.PlanPolicy so concurrent goals maintain
+// isolated per-GoalID daemons in distinct temporary socket directories without
+// clobbering active sibling plans.
 //
-// Until ConfigureForPlan runs there is no daemon and no underlying client, so every
-// Decide is fail-closed deny — the orchestrate path never permits a spawn without a
-// plan-scoped engine behind it.
+// Until ConfigureForPlan runs for a plan there is no daemon for that GoalID, so
+// every Decide / DecideForPlan is fail-closed deny.
 type planScopedPolicy struct {
 	binPath    string
 	socketPath string
 	base       []string
 	newDaemon  daemonStarter
 
-	mu      sync.Mutex
-	daemon  policyDaemon
-	client  *policy.PolicyClient
-	lastSet string // joined effective-allow set of the daemon currently serving
+	mu         sync.Mutex
+	plans      map[string]*planDaemonEntry
+	lastGoalID string
 }
 
-// ConfigureForPlan (re)launches the policy daemon with this plan's effective allow
-// set. When a daemon is already serving the identical set it is reused; otherwise the
-// running daemon is stopped and a new one launched with the new --allow. An empty
-// effective set is valid and intended: the daemon is launched with an empty --allow
-// so it denies every spawn (fail-closed, ADR 055 / TC-004).
+var (
+	_ orchestrator.PlanScoper = (*planScopedPolicy)(nil)
+	_ orchestrator.PlanPolicy = (*planScopedPolicy)(nil)
+)
+
+func planScopeKey(goalID string) string {
+	if strings.TrimSpace(goalID) == "" {
+		return "_default"
+	}
+	return goalID
+}
+
+// socketInUseLocked reports whether an active sibling entry already uses sockPath.
+func (p *planScopedPolicy) socketInUseLocked(sockPath, excludeKey string) bool {
+	for k, e := range p.plans {
+		if k != excludeKey && e != nil && e.socketPath == sockPath {
+			return true
+		}
+	}
+	return false
+}
+
+// ConfigureForPlan launches (or reuses) the isolated policy daemon for plan.GoalID
+// with this plan's effective allow set. Sibling plans' daemons are never stopped.
 func (p *planScopedPolicy) ConfigureForPlan(plan orchestrator.Plan) error {
 	allow := effectiveAllow(plan, p.base)
-	key := strings.Join(allow, "\x00")
+	allowKey := strings.Join(allow, "\x00")
+	goalKey := planScopeKey(plan.GoalID)
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	if p.daemon != nil && p.client != nil && key == p.lastSet {
-		return nil // already serving this exact set
-	}
-	if p.daemon != nil {
-		_ = p.daemon.Stop()
-		p.daemon = nil
-		p.client = nil
+	if p.plans == nil {
+		p.plans = make(map[string]*planDaemonEntry)
 	}
 
-	daemon, err := p.newDaemon(p.binPath, p.socketPath, allow)
+	if existing := p.plans[goalKey]; existing != nil {
+		if existing.daemon != nil && existing.client != nil && existing.lastSet == allowKey {
+			p.lastGoalID = goalKey
+			return nil
+		}
+		existing.stop()
+		delete(p.plans, goalKey)
+	}
+
+	sockPath := strings.TrimSpace(p.socketPath)
+	sockDir := ""
+	if sockPath == "" || p.socketInUseLocked(sockPath, goalKey) {
+		dir, err := os.MkdirTemp("", "ab-orch-policy-*")
+		if err != nil {
+			return fmt.Errorf("orchestrate: create policy socket dir: %w", err)
+		}
+		sockDir = dir
+		sockPath = filepathJoin(dir, "policy.sock")
+	}
+
+	daemon, err := p.newDaemon(p.binPath, sockPath, allow)
 	if err != nil {
+		if sockDir != "" {
+			_ = os.RemoveAll(sockDir)
+		}
 		return fmt.Errorf("orchestrate: start policy daemon: %w", err)
 	}
-	p.daemon = daemon
-	p.client = policy.NewClient(p.socketPath)
-	p.lastSet = key
+	p.plans[goalKey] = &planDaemonEntry{
+		daemon:     daemon,
+		client:     policy.NewClient(sockPath),
+		socketPath: sockPath,
+		sockDir:    sockDir,
+		lastSet:    allowKey,
+	}
+	p.lastGoalID = goalKey
 	return nil
 }
 
-// Decide routes to the daemon-backed client when a plan has been configured. Before
-// ConfigureForPlan (no daemon yet) it is fail-closed deny — no spawn proceeds without
-// a plan-scoped engine.
-func (p *planScopedPolicy) Decide(req policy.DecideRequest) (policy.DecideResponse, error) {
+// DecideForPlan routes req to the policy daemon configured for goalID. If goalID
+// has no active daemon, it returns DecisionDeny (fail-closed).
+func (p *planScopedPolicy) DecideForPlan(goalID string, req policy.DecideRequest) (policy.DecideResponse, error) {
+	goalKey := planScopeKey(goalID)
 	p.mu.Lock()
-	client := p.client
+	var client *policy.PolicyClient
+	if entry := p.plans[goalKey]; entry != nil {
+		client = entry.client
+	}
 	p.mu.Unlock()
 	if client == nil {
 		return policy.DecideResponse{Decision: policy.DecisionDeny}, nil
@@ -1245,14 +1330,62 @@ func (p *planScopedPolicy) Decide(req policy.DecideRequest) (policy.DecideRespon
 	return client.Decide(req)
 }
 
-// stop tears down the running daemon (if any). Safe to call when no daemon ran.
+// ReleasePlan stops and removes the policy daemon and socket directory for goalID
+// without disturbing any active sibling plans.
+func (p *planScopedPolicy) ReleasePlan(goalID string) {
+	goalKey := planScopeKey(goalID)
+	p.mu.Lock()
+	entry := p.plans[goalKey]
+	delete(p.plans, goalKey)
+	if p.lastGoalID == goalKey {
+		p.lastGoalID = ""
+		for k := range p.plans {
+			p.lastGoalID = k
+			break
+		}
+	}
+	p.mu.Unlock()
+	if entry != nil {
+		entry.stop()
+	}
+}
+
+// Decide routes to the plan-scoped client matching req.Resource.ID (for spawn-plan)
+// or the most recently configured plan (for direct single-plan PolicyClient callers).
+// Before ConfigureForPlan it returns DecisionDeny (fail-closed).
+func (p *planScopedPolicy) Decide(req policy.DecideRequest) (policy.DecideResponse, error) {
+	p.mu.Lock()
+	var client *policy.PolicyClient
+	if req.Resource.Type == "plan" && req.Resource.ID != "" {
+		if entry := p.plans[planScopeKey(req.Resource.ID)]; entry != nil {
+			client = entry.client
+		}
+	}
+	if client == nil && p.lastGoalID != "" {
+		if entry := p.plans[p.lastGoalID]; entry != nil {
+			client = entry.client
+		}
+	}
+	p.mu.Unlock()
+	if client == nil {
+		return policy.DecideResponse{Decision: policy.DecisionDeny}, nil
+	}
+	return client.Decide(req)
+}
+
+// stop tears down all active per-plan daemons and socket directories. Safe to call
+// when no daemon ran or after ReleasePlan already cleaned up individual plans.
 func (p *planScopedPolicy) stop() {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.daemon != nil {
-		_ = p.daemon.Stop()
-		p.daemon = nil
-		p.client = nil
+	entries := make([]*planDaemonEntry, 0, len(p.plans))
+	for k, e := range p.plans {
+		entries = append(entries, e)
+		delete(p.plans, k)
+	}
+	p.lastGoalID = ""
+	p.mu.Unlock()
+	for _, e := range entries {
+		e.stop()
 	}
 }
 

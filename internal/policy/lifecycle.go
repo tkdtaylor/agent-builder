@@ -29,6 +29,7 @@ type PolicyDaemon struct {
 	BinPath    string
 	SocketPath string
 	Allow      []string // fed from sandbox.Limits.EgressAllowlist; passed as --allow CSV
+	CleanupDir string   // optional temp directory removed on Stop
 
 	cmd *exec.Cmd
 }
@@ -105,8 +106,9 @@ func (d *PolicyDaemon) waitForReady(ctx context.Context) error {
 	}
 }
 
-// Stop kills the daemon subprocess and removes the socket file. It is safe to
-// call on a daemon that never started or already stopped.
+// Stop kills the daemon subprocess, removes the socket file, and removes any
+// ephemeral CleanupDir owned by this daemon. It is safe to call on a daemon
+// that never started or already stopped.
 func (d *PolicyDaemon) Stop() error {
 	var firstErr error
 	if d.cmd != nil && d.cmd.Process != nil {
@@ -120,6 +122,13 @@ func (d *PolicyDaemon) Stop() error {
 		if err := os.Remove(socketPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			if firstErr == nil {
 				firstErr = fmt.Errorf("policy daemon: remove socket: %w", err)
+			}
+		}
+	}
+	if cleanupDir := strings.TrimSpace(d.CleanupDir); cleanupDir != "" {
+		if err := os.RemoveAll(cleanupDir); err != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("policy daemon: remove socket dir: %w", err)
 			}
 		}
 	}

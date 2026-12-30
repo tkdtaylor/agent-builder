@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"strings"
 	"sync"
 )
 
@@ -174,31 +175,52 @@ func (b *BlockSink) buildArgs(ev AuditEvent) []string {
 //	escalate     → task id
 //	finish       → task id
 func buildTarget(ev AuditEvent) string {
+	var base string
 	switch ev.Action {
 	case ActionContainment:
 		if ev.Detail.Launcher != "" {
-			return ev.Detail.Launcher
+			base = ev.Detail.Launcher
+		} else {
+			base = "containment"
 		}
-		return "containment"
 	case ActionPublish:
-		if ev.Detail.Branch != "" && ev.Detail.Remote != "" {
-			return ev.Detail.Branch + "@" + ev.Detail.Remote
+		switch {
+		case ev.Detail.Branch != "" && ev.Detail.Remote != "":
+			base = ev.Detail.Branch + "@" + ev.Detail.Remote
+		case ev.Detail.Branch != "":
+			base = ev.Detail.Branch
+		default:
+			base = "publish"
 		}
-		if ev.Detail.Branch != "" {
-			return ev.Detail.Branch
-		}
-		return "publish"
 	default:
 		if ev.TaskID != "" {
-			return "task/" + ev.TaskID
+			base = "task/" + ev.TaskID
+		} else {
+			base = string(ev.Action)
 		}
-		return string(ev.Action)
 	}
+
+	var extras []string
+	if ev.Detail.PolicyReason != "" {
+		extras = append(extras, "policy_reason="+ev.Detail.PolicyReason)
+	}
+	if ev.Detail.Reason != "" {
+		extras = append(extras, "reason="+ev.Detail.Reason)
+	}
+	if ev.Detail.TamperDetected {
+		extras = append(extras, "tamper_detected=true")
+	}
+	if len(extras) > 0 {
+		return base + ";" + strings.Join(extras, ";")
+	}
+	return base
 }
 
 // buildDecision returns the decision string for actions that carry one:
 // - ActionVerify: the verdict ("pass" or "fail")
 // - ActionFinish: the outcome ("completed", "failed", or "timed-out")
+// - Policy-bearing events: Detail.PolicyDecision ("allow", "deny", "require_approval")
+// - Tamper events: "tamper_detected" when Detail.TamperDetected is true
 // All other actions: empty string (no -decision flag emitted).
 func buildDecision(ev AuditEvent) string {
 	switch ev.Action {
@@ -210,6 +232,12 @@ func buildDecision(ev AuditEvent) string {
 		if ev.Outcome != "" {
 			return string(ev.Outcome)
 		}
+	}
+	if ev.Detail.PolicyDecision != "" {
+		return ev.Detail.PolicyDecision
+	}
+	if ev.Detail.TamperDetected {
+		return "tamper_detected"
 	}
 	return ""
 }

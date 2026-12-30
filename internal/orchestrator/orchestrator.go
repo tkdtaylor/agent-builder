@@ -221,6 +221,17 @@ type PlanScoper interface {
 	ConfigureForPlan(plan Plan) error
 }
 
+// PlanPolicy is an optional extension of PolicyClient for multi-goal daemon
+// isolation (ADR 067, task 188). When implemented, the orchestrator routes
+// each plan's spawn-plan and spawn-worker decisions directly to that plan's
+// GoalID-scoped policy engine via DecideForPlan, and calls ReleasePlan when a
+// plan terminates or cancels so its ephemeral daemon and socket directory are
+// torn down without disturbing concurrent sibling plans.
+type PlanPolicy interface {
+	DecideForPlan(goalID string, req policy.DecideRequest) (policy.DecideResponse, error)
+	ReleasePlan(goalID string)
+}
+
 // Approval is an envelope-verified inbound approval message (ADR 046 §4). The
 // channel adapter constructs it AFTER VerifyAndOpen succeeds, carrying the
 // verified envelope roles so the orchestrator can assert operator→orchestrator
@@ -588,15 +599,14 @@ func (o *Orchestrator) confirmAndPlanOnce(ctx context.Context, goal supervisor.T
 	// deployment engine with THIS plan's derived allow set BEFORE issuing any of its
 	// decisions, so the independent engine permits exactly the resources the plan
 	// declared. Fail-closed: a configuration error fails the goal (dispatch nothing).
-	if scoper, ok := o.policy.(PlanScoper); ok {
-		if err := scoper.ConfigureForPlan(plan); err != nil {
-			o.registry.SetState(goal.ID, StateFailed)
-			return PlanResult{}, fmt.Errorf("orchestrator: configure policy for plan %q: %w", plan.GoalID, err)
-		}
+	if err := o.configurePlanPolicy(plan); err != nil {
+		o.registry.SetState(goal.ID, StateFailed)
+		return PlanResult{}, err
 	}
 
 	decision, err := o.decideSpawn(plan)
 	if err != nil {
+		o.releasePlanPolicy(plan.GoalID)
 		o.registry.SetState(goal.ID, StateFailed)
 		return PlanResult{}, err
 	}
@@ -622,12 +632,41 @@ func (o *Orchestrator) confirmAndPlanOnce(ctx context.Context, goal supervisor.T
 		return o.pauseForApproval(ctx, plan)
 	default:
 		// deny and any fail-closed deny.
+		o.releasePlanPolicy(plan.GoalID)
 		o.registry.SetState(plan.GoalID, StateFailed)
 		if err := o.reporter.Report(ctx, fmt.Sprintf("Plan denied for goal: %s", plan.Goal)); err != nil {
 			return PlanResult{}, fmt.Errorf("orchestrator: report denial: %w", err)
 		}
 		return PlanResult{Goal: plan.Goal}, nil
 	}
+}
+
+// configurePlanPolicy configures plan-scoped authorization before dispatch or
+// resume when the PolicyClient implements PlanScoper (ADR 055 seam 1, ADR 067).
+func (o *Orchestrator) configurePlanPolicy(plan Plan) error {
+	if scoper, ok := o.policy.(PlanScoper); ok {
+		if err := scoper.ConfigureForPlan(plan); err != nil {
+			return fmt.Errorf("orchestrator: configure policy for plan %q: %w", plan.GoalID, err)
+		}
+	}
+	return nil
+}
+
+// releasePlanPolicy notifies a PlanPolicy implementation that goalID has
+// reached a terminal end so its per-plan daemon can be stopped cleanly.
+func (o *Orchestrator) releasePlanPolicy(goalID string) {
+	if pp, ok := o.policy.(PlanPolicy); ok {
+		pp.ReleasePlan(goalID)
+	}
+}
+
+// decideForPlan routes req through DecideForPlan when o.policy implements
+// PlanPolicy, falling back to PolicyClient.Decide otherwise.
+func (o *Orchestrator) decideForPlan(goalID string, req policy.DecideRequest) (policy.DecideResponse, error) {
+	if pp, ok := o.policy.(PlanPolicy); ok {
+		return pp.DecideForPlan(goalID, req)
+	}
+	return o.policy.Decide(req)
 }
 
 // pauseForApproval halts the plan awaiting operator approval. It places the plan
@@ -640,6 +679,7 @@ func (o *Orchestrator) pauseForApproval(ctx context.Context, plan Plan) (PlanRes
 	// TryPut so write-gate rejections surface as errors (REQ-084-01 / ADR 049 §2).
 	if ta, ok := o.store.(TamperAwarePlanStore); ok {
 		if err := ta.TryPut(plan); err != nil {
+			o.releasePlanPolicy(plan.GoalID)
 			o.registry.SetState(plan.GoalID, StateFailed)
 			return PlanResult{}, fmt.Errorf("orchestrator: memory-guard write-gate rejected plan for goal %q: %w", plan.GoalID, err)
 		}
@@ -650,7 +690,7 @@ func (o *Orchestrator) pauseForApproval(ctx context.Context, plan Plan) (PlanRes
 	// Resume / ResumeWithFold path (task 115) continues from here.
 	o.registry.SetState(plan.GoalID, StateAwaitingApproval)
 	// Surface any info already queued for this goal WITH the solicitation (ADR 054
-	// §4) — an info that arrived before the goal reached the pause is folded into
+	// §4) - an info that arrived before the goal reached the pause is folded into
 	// the operator's view at the checkpoint. Info that arrives AFTER this pause is
 	// surfaced by the actor calling SolicitApproval again.
 	info := o.registry.PendingInfo(plan.GoalID)
@@ -670,8 +710,8 @@ func (o *Orchestrator) Handle(ctx context.Context, goal supervisor.Task) (PlanRe
 // Resume continues a paused plan when an explicit approval message returns over
 // the inbound channel (ADR 046 §4). The approval is untrusted external input: it
 // must already be envelope-verified + armor-guarded by the channel adapter, and
-// Resume additionally asserts the verified envelope roles (operator→orchestrator)
-// before acting — task 098 SEC-001 carry-forward. A role mismatch, an unknown
+// Resume additionally asserts the verified envelope roles (operator->orchestrator)
+// before acting - task 098 SEC-001 carry-forward. A role mismatch, an unknown
 // goal, or a rejection dispatches nothing.
 func (o *Orchestrator) Resume(ctx context.Context, approval Approval) (PlanResult, error) {
 	if approval.From != approvalFromRole || approval.To != approvalToRole {
@@ -687,10 +727,11 @@ func (o *Orchestrator) Resume(ctx context.Context, approval Approval) (PlanResul
 	// Consume the plan from the store regardless of the decision so a stale
 	// approval/rejection cannot be replayed against the same goal ID.
 	// When the store is TamperAwarePlanStore (MemoryGuardPlanStore), TryDelete
-	// runs verify_delete and returns ErrTamperDetected on a tamper signal —
+	// runs verify_delete and returns ErrTamperDetected on a tamper signal -
 	// we halt the plan and emit a tamper audit event (REQ-084-05 / ADR 049 §4).
 	if ta, ok := o.store.(TamperAwarePlanStore); ok {
 		if err := ta.TryDelete(approval.GoalID); err != nil {
+			o.releasePlanPolicy(approval.GoalID)
 			o.emitTamperEvent(approval.GoalID)
 			return PlanResult{}, fmt.Errorf("orchestrator: tamper detected on delete-verify for goal %q: %w", approval.GoalID, err)
 		}
@@ -699,10 +740,16 @@ func (o *Orchestrator) Resume(ctx context.Context, approval Approval) (PlanResul
 	}
 
 	if !approval.Approved {
+		o.releasePlanPolicy(plan.GoalID)
 		if err := o.reporter.Report(ctx, fmt.Sprintf("Plan rejected for goal: %s", plan.Goal)); err != nil {
 			return PlanResult{}, fmt.Errorf("orchestrator: report rejection: %w", err)
 		}
 		return PlanResult{Goal: plan.Goal}, nil
+	}
+
+	if err := o.configurePlanPolicy(plan); err != nil {
+		o.registry.SetState(plan.GoalID, StateFailed)
+		return PlanResult{}, err
 	}
 
 	return o.dispatchPlan(ctx, plan)
@@ -710,16 +757,16 @@ func (o *Orchestrator) Resume(ctx context.Context, approval Approval) (PlanResul
 
 // ResumeWithFold continues a paused plan on approval, FOLDING any queued info for
 // the goal into the goal text and RE-PLANNING before dispatch (ADR 054 §4, task
-// 115 — the AwaitingApproval-checkpoint fold).
+// 115 - the AwaitingApproval-checkpoint fold).
 //
 // It is the checkpoint-augment variant of Resume: the actor calls it instead of
 // Resume when the goal has pending info at the approval checkpoint. The original
 // goal is supplied by the caller (the goal actor holds it) so the augmented goal
-// text carries the original Spec AND Repo — preserving the self-repo bright line
+// text carries the original Spec AND Repo - preserving the self-repo bright line
 // across the re-plan.
 //
 //   - On a role mismatch / unknown goal / rejection it behaves exactly like Resume
-//     (dispatch nothing) — and on rejection it still DRAINS the queue so a rejected
+//     (dispatch nothing) - and on rejection it still DRAINS the queue so a rejected
 //     plan does not leave stale info to re-apply.
 //   - On approve: it drains the pending-info queue, augments the goal Spec with the
 //     drained info, re-runs planner.Plan on the augmented goal, REPLACES the stored
@@ -740,10 +787,11 @@ func (o *Orchestrator) ResumeWithFold(ctx context.Context, approval Approval, go
 	}
 
 	// Consume the stored plan regardless of decision (a stale approval cannot be
-	// replayed against the same goal ID) — same tamper-aware delete discipline as
+	// replayed against the same goal ID) - same tamper-aware delete discipline as
 	// Resume.
 	if ta, ok := o.store.(TamperAwarePlanStore); ok {
 		if err := ta.TryDelete(approval.GoalID); err != nil {
+			o.releasePlanPolicy(approval.GoalID)
 			o.emitTamperEvent(approval.GoalID)
 			return PlanResult{}, fmt.Errorf("orchestrator: tamper detected on delete-verify for goal %q: %w", approval.GoalID, err)
 		}
@@ -756,6 +804,7 @@ func (o *Orchestrator) ResumeWithFold(ctx context.Context, approval Approval, go
 	info := o.registry.DrainInfo(approval.GoalID)
 
 	if !approval.Approved {
+		o.releasePlanPolicy(stored.GoalID)
 		if err := o.reporter.Report(ctx, fmt.Sprintf("Plan rejected for goal: %s", stored.Goal)); err != nil {
 			return PlanResult{}, fmt.Errorf("orchestrator: report rejection: %w", err)
 		}
@@ -774,12 +823,19 @@ func (o *Orchestrator) ResumeWithFold(ctx context.Context, approval Approval, go
 
 	plan, err := o.planner.Plan(augmented)
 	if err != nil {
+		o.releasePlanPolicy(approval.GoalID)
 		o.registry.SetState(approval.GoalID, StateFailed)
 		return PlanResult{}, fmt.Errorf("orchestrator: re-plan goal %q: %w", approval.GoalID, err)
 	}
 	if len(plan.SubGoals) == 0 {
+		o.releasePlanPolicy(approval.GoalID)
 		o.registry.SetState(approval.GoalID, StateFailed)
 		return PlanResult{}, fmt.Errorf("orchestrator: empty re-plan for goal %q", approval.GoalID)
+	}
+
+	if err := o.configurePlanPolicy(plan); err != nil {
+		o.registry.SetState(approval.GoalID, StateFailed)
+		return PlanResult{}, err
 	}
 
 	// Replace the stored plan with the re-planned one BEFORE dispatch. The store was
@@ -812,7 +868,7 @@ func FoldGoalText(original string, info []string) string {
 
 // SolicitApproval re-renders and re-sends the approval solicitation for a goal
 // currently held in the PlanStore, INCLUDING any info queued in the registry's
-// pending-info queue (ADR 054 §4, task 115 — TC-115-02). The goal actor calls this
+// pending-info queue (ADR 054 §4, task 115 - TC-115-02). The goal actor calls this
 // when an `info` message arrives while the goal is AwaitingApproval, so the
 // operator sees the amended context before approving. It reads the queue WITHOUT
 // draining it (the drain happens at the ResumeWithFold approve checkpoint), so the
@@ -837,7 +893,7 @@ func (o *Orchestrator) HasPendingPlan(goalID string) bool {
 // ConsumePlanOnCancel removes a goal's plan from the PlanStore on cancellation
 // (ADR 054 §5 / §6 race (d), task 116). It uses the SAME delete path Resume uses
 // (TamperAwarePlanStore.TryDelete when available, else PlanStore.Delete), so a
-// cancel racing a Resume-approve consumes the plan exactly once — whichever wins the
+// cancel racing a Resume-approve consumes the plan exactly once - whichever wins the
 // delete dispatches/tears down; the loser finds no plan and does NOT double-dispatch.
 // It returns whether a plan was present (false when the goal had already dispatched
 // or no plan was held) and any tamper error from the delete-verify gate (surfaced by
@@ -846,6 +902,7 @@ func (o *Orchestrator) ConsumePlanOnCancel(goalID string) (had bool, err error) 
 	if _, ok := o.store.Get(goalID); !ok {
 		return false, nil
 	}
+	defer o.releasePlanPolicy(goalID)
 	if ta, ok := o.store.(TamperAwarePlanStore); ok {
 		if delErr := ta.TryDelete(goalID); delErr != nil {
 			o.emitTamperEvent(goalID)
@@ -869,7 +926,7 @@ func (o *Orchestrator) decideSpawn(plan Plan) (policy.Decision, error) {
 	}
 	// Fail-closed: ignore the error and route on resp.Decision (policy.Decide
 	// returns DecisionDeny on any error).
-	resp, _ := o.policy.Decide(req)
+	resp, _ := o.decideForPlan(plan.GoalID, req)
 	return resp.Decision, nil
 }
 
@@ -879,15 +936,15 @@ func (o *Orchestrator) decideSpawn(plan Plan) (policy.Decision, error) {
 // §5). Concurrency model:
 //
 //   - One goroutine per sub-goal, joined by a sync.WaitGroup. All goroutines start
-//     before any completes (REQ-086-01) — there is no per-sub-goal sequencing.
+//     before any completes (REQ-086-01) - there is no per-sub-goal sequencing.
 //   - Outcomes are written into a PRE-SIZED slice at the sub-goal index (never via
 //     append from a goroutine), so the aggregate is race-free AND deterministically
 //     ordered = sub-goal order (TC-085-02 / TC-086-03 assert ordered outcomes).
 //   - A worker's dispatch error is captured into ITS OWN outcome slot; goroutines
-//     never return early and never cancel siblings → best-effort completion
+//     never return early and never cancel siblings -> best-effort completion
 //     (REQ-086-02). One worker failing does not halt the others.
 //   - The shared audit.Sink and PlanStore are the only cross-goroutine mutable state;
-//     both serialize their writes (audit sinks are mutex-guarded — task 086 — and the
+//     both serialize their writes (audit sinks are mutex-guarded - task 086 - and the
 //     hash chain is appended serially; MemoryPlanStore is mutex-guarded). The
 //     envelope.ReplayCache shared across workers is likewise mutex-guarded (083
 //     SEC-001 carry-forward: ONE long-lived cache per direction, not per worker).
@@ -908,16 +965,21 @@ func (o *Orchestrator) dispatchPlan(ctx context.Context, plan Plan) (PlanResult,
 // resume path re-drive exactly the interrupted sub-goals without re-running the
 // completed ones (task 168).
 func (o *Orchestrator) dispatchSubGoals(ctx context.Context, plan Plan, subs []SubGoal) (PlanResult, error) {
+	defer func() {
+		if !o.planAwaitingApproval(plan.GoalID) {
+			o.releasePlanPolicy(plan.GoalID)
+		}
+	}()
 	n := len(subs)
 	result := PlanResult{
 		Goal:     plan.Goal,
 		Outcomes: make([]SubGoalOutcome, n),
 	}
-	// Registry projection (ADR 054 §3): the plan was allowed → Dispatching. A nil
+	// Registry projection (ADR 054 §3): the plan was allowed -> Dispatching. A nil
 	// registry is a no-op; this never gates control flow.
 	o.registry.SetState(plan.GoalID, StateDispatching)
 	// denyAuditErrs[i] holds a non-nil error only if sub-goal i's deny-event audit
-	// append failed (SEC-003). Each goroutine writes its own index → no shared-write
+	// append failed (SEC-003). Each goroutine writes its own index -> no shared-write
 	// race; we scan it after the join.
 	denyAuditErrs := make([]error, n)
 
@@ -1211,7 +1273,7 @@ func (o *Orchestrator) decideSpawnWorker(plan Plan, sub SubGoal) (policy.Decisio
 	}
 	// Fail-closed: ignore the error and route on resp.Decision (policy.Decide
 	// returns DecisionDeny on any error).
-	resp, _ := o.policy.Decide(req)
+	resp, _ := o.decideForPlan(plan.GoalID, req)
 	switch resp.Decision {
 	case policy.DecisionAllow:
 		return policy.DecisionAllow, ""

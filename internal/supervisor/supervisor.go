@@ -494,9 +494,13 @@ func (s *Supervisor) openRunRecord(handle BoxHandle) (*RunRecordWriter, error) {
 		return nil, nil
 	}
 
-	file, err := os.Create(s.runRecordPath)
+	file, err := os.OpenFile(s.runRecordPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("supervisor: create run record: %w", err)
+	}
+	if err := os.Chmod(s.runRecordPath, 0o600); err != nil {
+		_ = file.Close()
+		return nil, fmt.Errorf("supervisor: chmod run record: %w", err)
 	}
 
 	record := NewRunRecordWriter(file, RunRecordMetadata{
