@@ -2,7 +2,7 @@
 
 **Project:** agent-builder
 **Created:** 2026-12-30
-**Status:** ready
+**Status:** completed
 **Model tier:** balanced
 
 ## Goal
@@ -46,10 +46,10 @@ Bound `envelope.ReplayCache` memory and eviction cost, fix `SignMeshCompatible` 
 
 ## Acceptance criteria
 
-- [ ] [REQ-196-01] TC-196-01/02/03: `ReplayCache` enforces max size, `SignMeshCompatible` converts RFC3339 to integer `"ts"` without HTML escaping, and both verifiers reject trailing-junk timestamps and nil caches.
-- [ ] [REQ-196-02] TC-196-04: `agent-cli reply-open` rejects swapped envelope roles and invalid `OrchEdPub` lengths.
-- [ ] [REQ-196-03] TC-196-05/06: `tasksource` parses `🟡`/`✅`/negated statuses accurately, sorts `101 < 1000`, and performs race-free atomic status rewrites.
-- [ ] [REQ-196-04] TC-196-07: `F-007`, `-race` tests, and `make check` pass.
+- [x] [REQ-196-01] TC-196-01/02/03: `ReplayCache` enforces max size, `SignMeshCompatible` converts RFC3339 to integer `"ts"` without HTML escaping, and both verifiers reject trailing-junk timestamps and nil caches.
+- [x] [REQ-196-02] TC-196-04: `agent-cli reply-open` rejects swapped envelope roles and invalid `OrchEdPub` lengths.
+- [x] [REQ-196-03] TC-196-05/06: `tasksource` parses `🟡`/`✅`/negated statuses accurately, sorts `101 < 1000`, and performs race-free atomic status rewrites.
+- [x] [REQ-196-04] TC-196-07: `F-007`, `-race` tests, and `make check` pass.
 
 ## Verification plan
 

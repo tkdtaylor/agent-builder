@@ -46,8 +46,10 @@ var (
 	ErrUnknownKey       = errors.New("unknown_key")
 	ErrBadSignature     = errors.New("bad_signature")
 	ErrReplay           = errors.New("replay")
+	ErrReplayedNonce    = ErrReplay
 	ErrStaleTimestamp   = errors.New("stale_timestamp")
 	ErrDecryptionFailed = errors.New("decryption_failed")
+	ErrNilReplayCache   = errors.New("nil_replay_cache")
 )
 
 // Envelope is the agent-mesh-compatible wire format for signed/encrypted messages.
@@ -64,6 +66,19 @@ type Envelope struct {
 	numericTS bool
 }
 
+func parseNumericTS(raw string) (int64, error) {
+	if raw == "" {
+		return 0, errors.New("empty timestamp")
+	}
+	if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		return n, nil
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t.Unix(), nil
+	}
+	return 0, fmt.Errorf("expected Unix integer or RFC3339 timestamp, got %q", raw)
+}
+
 // NewNumericTSEnvelope constructs an Envelope with a numeric (Unix integer) timestamp,
 // matching agent-mesh's wire format.
 func NewNumericTSEnvelope(from, to, nonce string, tsUnix int64, payload string) Envelope {
@@ -78,13 +93,24 @@ func NewNumericTSEnvelope(from, to, nonce string, tsUnix int64, payload string) 
 }
 
 // WithNumericTS returns a copy of env marked to marshal ts as a JSON integer.
+// If env.TS is formatted as RFC3339, it is converted to Unix integer seconds.
 func WithNumericTS(env Envelope) Envelope {
 	env.numericTS = true
+	if unixTS, err := parseNumericTS(env.TS); err == nil {
+		env.TS = strconv.FormatInt(unixTS, 10)
+	}
 	return env
 }
 
 // SignMeshCompatible signs an envelope ensuring numeric ts serialization.
+// If env.TS is formatted as RFC3339, it is converted to Unix integer seconds
+// before canonicalization and signing.
 func SignMeshCompatible(env Envelope, priv ed25519.PrivateKey) (Envelope, error) {
+	unixTS, err := parseNumericTS(env.TS)
+	if err != nil {
+		return Envelope{}, fmt.Errorf("invalid timestamp for mesh envelope: %w", err)
+	}
+	env.TS = strconv.FormatInt(unixTS, 10)
 	env.numericTS = true
 	return Sign(env, priv)
 }
@@ -116,14 +142,29 @@ type rawEnvelopeWire struct {
 	Sig     string          `json:"sig"`
 }
 
-// MarshalJSON serializes the Envelope. If numericTS is true and TS parses as an
-// int64, ts is marshaled as an unquoted JSON integer in the exact field order
-// From, To, Nonce, TS, Payload, Sig; otherwise ts is marshaled as a JSON string
-// in the same field order.
+func marshalNoEscapeHTML(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	b := buf.Bytes()
+	if len(b) > 0 && b[len(b)-1] == '\n' {
+		b = b[:len(b)-1]
+	}
+	return b, nil
+}
+
+// MarshalJSON serializes the Envelope without HTML escaping (<, >, &).
+// If numericTS is true and TS parses as an int64 or RFC3339 timestamp, ts is
+// marshaled as an unquoted JSON integer in the exact field order From, To,
+// Nonce, TS, Payload, Sig; otherwise ts is marshaled as a JSON string in the
+// same field order.
 func (e Envelope) MarshalJSON() ([]byte, error) {
 	if e.numericTS {
-		if n, err := strconv.ParseInt(e.TS, 10, 64); err == nil {
-			return json.Marshal(numericEnvelopeWire{
+		if n, err := parseNumericTS(e.TS); err == nil {
+			return marshalNoEscapeHTML(numericEnvelopeWire{
 				From:    e.From,
 				To:      e.To,
 				Nonce:   e.Nonce,
@@ -133,7 +174,7 @@ func (e Envelope) MarshalJSON() ([]byte, error) {
 			})
 		}
 	}
-	return json.Marshal(stringEnvelopeWire{
+	return marshalNoEscapeHTML(stringEnvelopeWire{
 		From:    e.From,
 		To:      e.To,
 		Nonce:   e.Nonce,
@@ -244,10 +285,18 @@ func Verify(env Envelope, pub ed25519.PublicKey) error {
 // Using canonical JSON prevents field-confusion attacks (e.g., payloads
 // containing the field separator character).
 func signingBytes(env Envelope) []byte {
-	// Marshal with Sig empty to get the canonical signing bytes.
-	// The struct field order is stable due to Go's JSON marshaller behavior.
-	body := Envelope{From: env.From, To: env.To, Nonce: env.Nonce, TS: env.TS, Payload: env.Payload, Sig: "", numericTS: env.numericTS}
-	b, _ := json.Marshal(body)
+	// Marshal with Sig empty using non-HTML-escaped canonical JSON so <, >, &
+	// match RFC 8785 JCS across non-Go agent-mesh peers.
+	body := Envelope{
+		From:      env.From,
+		To:        env.To,
+		Nonce:     env.Nonce,
+		TS:        env.TS,
+		Payload:   env.Payload,
+		Sig:       "",
+		numericTS: env.numericTS,
+	}
+	b, _ := body.MarshalJSON()
 	return b
 }
 
@@ -267,8 +316,22 @@ func NowRFC3339() string {
 	return time.Now().UTC().Format(time.RFC3339)
 }
 
+func parseEnvelopeTimestamp(raw string) (time.Time, error) {
+	if raw == "" {
+		return time.Time{}, errors.New("empty timestamp")
+	}
+	if ts, err := time.Parse(time.RFC3339, raw); err == nil {
+		return ts.UTC(), nil
+	}
+	ts64, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return time.Unix(ts64, 0).UTC(), nil
+}
+
 // VerifyAndOpen is a convenience function that enforces the MANDATORY ordering for inbound
-// messages: Verify signature → Check replay cache → Open (decrypt). Returns the decrypted
+// messages: Verify signature -> Check replay cache -> Open (decrypt). Returns the decrypted
 // plaintext or an error if any step fails.
 //
 // This makes the safe path the easy path for task 080/083 consumers.
@@ -290,19 +353,16 @@ func VerifyAndOpen(env Envelope, signPub ed25519.PublicKey, cache *ReplayCache, 
 	var nonce [24]byte
 	copy(nonce[:], nonceBytes)
 
-	// Parse timestamp for replay check
-	ts, err := time.Parse(time.RFC3339, env.TS)
+	// Parse timestamp strictly (RFC3339 or base-10 Unix integer seconds)
+	ts, err := parseEnvelopeTimestamp(env.TS)
 	if err != nil {
-		// Try Unix timestamp format as fallback
-		var ts64 int64
-		_, errUnix := fmt.Sscanf(env.TS, "%d", &ts64)
-		if errUnix != nil {
-			return nil, fmt.Errorf("invalid timestamp format: %w", err)
-		}
-		ts = time.Unix(ts64, 0).UTC()
+		return nil, fmt.Errorf("invalid timestamp format: %w", err)
 	}
 
-	// Step 2: Check replay cache (moderate cost, rejects replayed messages before decryption)
+	// Step 2: Check replay cache (fail closed when cache is nil)
+	if cache == nil {
+		return nil, fmt.Errorf("replay check failed: %w", ErrNilReplayCache)
+	}
 	if err := cache.Check(env.Nonce, ts); err != nil {
 		return nil, fmt.Errorf("replay check failed: %w", err)
 	}
@@ -323,7 +383,8 @@ func VerifyAndOpen(env Envelope, signPub ed25519.PublicKey, cache *ReplayCache, 
 
 // VerifySignedOnly verifies signature, nonce hex format, timestamp freshness,
 // and replay protection for sign-only envelopes (e.g. from agent-mesh).
-// It accepts either 16-byte (agent-mesh) or 24-byte (internal/envelope) hex nonces.
+// It accepts either 16-byte (agent-mesh) or 24-byte (internal/envelope) hex nonces,
+// and fails closed when cache is nil.
 func VerifySignedOnly(env Envelope, signPub ed25519.PublicKey, cache *ReplayCache) error {
 	// Step 1: Verify signature (cheap, rejects forgeries before replay check)
 	if err := Verify(env, signPub); err != nil {
@@ -339,21 +400,18 @@ func VerifySignedOnly(env Envelope, signPub ed25519.PublicKey, cache *ReplayCach
 		return fmt.Errorf("nonce must be 16 or 24 bytes, got %d", len(nonceBytes))
 	}
 
-	// Step 3: Parse timestamp (RFC3339 or Unix integer seconds)
-	ts, err := time.Parse(time.RFC3339, env.TS)
+	// Step 3: Parse timestamp strictly (RFC3339 or base-10 Unix integer seconds)
+	ts, err := parseEnvelopeTimestamp(env.TS)
 	if err != nil {
-		ts64, errUnix := strconv.ParseInt(env.TS, 10, 64)
-		if errUnix != nil {
-			return fmt.Errorf("invalid timestamp format: %w", err)
-		}
-		ts = time.Unix(ts64, 0).UTC()
+		return fmt.Errorf("invalid timestamp format: %w", err)
 	}
 
-	// Step 4: Check replay cache
-	if cache != nil {
-		if err := cache.Check(env.Nonce, ts); err != nil {
-			return fmt.Errorf("replay check failed: %w", err)
-		}
+	// Step 4: Check replay cache (fail closed when cache is nil)
+	if cache == nil {
+		return fmt.Errorf("replay check failed: %w", ErrNilReplayCache)
+	}
+	if err := cache.Check(env.Nonce, ts); err != nil {
+		return fmt.Errorf("replay check failed: %w", err)
 	}
 
 	return nil
