@@ -227,11 +227,7 @@ func targetsOwnRepo(sub SubGoal) bool {
 		}
 	}
 
-	if specTargetsOwnRepo(sub.Task.Spec, canonOwnRepo) {
-		return true
-	}
-
-	return false
+	return specTargetsOwnRepo(sub.Task.Spec, canonOwnRepo)
 }
 
 // targetsOwnRepo checks both sub-goal fields/spec text and the orchestrator's
