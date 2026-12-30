@@ -95,8 +95,9 @@ type ArtifactResultSink struct {
 
 var _ supervisor.ResultSink = (*ArtifactResultSink)(nil)
 
-// Publish implements supervisor.ResultSink. It ensures result.md is non-empty
-// and copies it to OutputFile when configured.
+// Publish implements supervisor.ResultSink. It ensures result.md is non-empty,
+// writes it atomically (0600) to OutputFile when configured, and always
+// carries the verified artifact content (and output path when set) in PublishResult.
 func (s *ArtifactResultSink) Publish(ctx context.Context, req supervisor.PublishRequest) (supervisor.PublishResult, error) {
 	worktree := strings.TrimSpace(req.Worktree)
 	if worktree == "" {
@@ -119,16 +120,56 @@ func (s *ArtifactResultSink) Publish(ctx context.Context, req supervisor.Publish
 		outFile = strings.TrimSpace(os.Getenv("AGENT_BUILDER_OUTPUT_FILE"))
 	}
 	if outFile != "" {
-		if err := os.MkdirAll(filepath.Dir(outFile), 0o700); err != nil {
-			return supervisor.PublishResult{}, fmt.Errorf("artifact result sink: create output dir: %w", err)
+		if err := writeArtifactAtomic(outFile, data); err != nil {
+			return supervisor.PublishResult{}, err
 		}
-		if err := os.WriteFile(outFile, data, 0o600); err != nil {
-			return supervisor.PublishResult{}, fmt.Errorf("artifact result sink: write output file: %w", err)
-		}
+		return supervisor.PublishResult{
+			Branch: req.Branch,
+			PRURL:  outFile,
+			PRID:   string(data),
+		}, nil
 	}
 	return supervisor.PublishResult{
 		Branch: req.Branch,
+		PRID:   string(data),
 	}, nil
+}
+
+func writeArtifactAtomic(outFile string, data []byte) error {
+	dir := filepath.Dir(outFile)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("artifact result sink: create output dir: %w", err)
+	}
+	tmp, err := os.CreateTemp(dir, ".artifact-*.tmp")
+	if err != nil {
+		return fmt.Errorf("artifact result sink: create temp output: %w", err)
+	}
+	tmpPath := tmp.Name()
+	cleanupTmp := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		cleanupTmp()
+		return fmt.Errorf("artifact result sink: chmod temp output: %w", err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		cleanupTmp()
+		return fmt.Errorf("artifact result sink: write temp output: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanupTmp()
+		return fmt.Errorf("artifact result sink: sync temp output: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("artifact result sink: close temp output: %w", err)
+	}
+	if err := os.Rename(tmpPath, outFile); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("artifact result sink: rename output file: %w", err)
+	}
+	return nil
 }
 
 // PublishTask publishes artifact results given a task and branch.
@@ -153,6 +194,41 @@ func (s *singleGoalSource) Next() (supervisor.Task, bool, error) {
 	return s.task, true, nil
 }
 
+// markdownBodyGoalSource wraps a file-backed tasksource so Next() loads the
+// selected markdown file contents into Task.Spec for tool-free single-shot
+// completion.
+type markdownBodyGoalSource struct {
+	taskRoot string
+	inner    supervisor.GoalSource
+}
+
+func (s *markdownBodyGoalSource) Next() (supervisor.Task, bool, error) {
+	task, ok, err := s.inner.Next()
+	if err != nil || !ok {
+		return task, ok, err
+	}
+	relPath := filepath.FromSlash(strings.TrimSpace(task.Spec))
+	if relPath == "" {
+		return supervisor.Task{}, false, fmt.Errorf("general-task: empty task file path for task %q", task.ID)
+	}
+	rootClean := filepath.Clean(s.taskRoot)
+	fullPath := filepath.Join(rootClean, relPath)
+	relCheck, relErr := filepath.Rel(rootClean, fullPath)
+	if relErr != nil || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
+		return supervisor.Task{}, false, fmt.Errorf("general-task: task file path %q escapes task root", task.Spec)
+	}
+	body, readErr := os.ReadFile(fullPath)
+	if readErr != nil {
+		return supervisor.Task{}, false, fmt.Errorf("general-task: read task file %q: %w", task.Spec, readErr)
+	}
+	trimmed := strings.TrimSpace(string(body))
+	if trimmed == "" {
+		return supervisor.Task{}, false, fmt.Errorf("general-task: task file %q is empty", task.Spec)
+	}
+	task.Spec = trimmed
+	return task, true, nil
+}
+
 func newGeneralTaskRecipe() (recipe.Recipe, error) {
 	goalSourceFactory := func(cfg recipe.SeamConfig) (supervisor.GoalSource, error) {
 		spec := ""
@@ -167,7 +243,10 @@ func newGeneralTaskRecipe() (recipe.Recipe, error) {
 		}
 		if cfg != nil {
 			if taskRoot := strings.TrimSpace(cfg.TaskRoot()); taskRoot != "" {
-				return tasksource.NewMarkdownSource(taskRoot), nil
+				return &markdownBodyGoalSource{
+					taskRoot: taskRoot,
+					inner:    tasksource.NewMarkdownSource(taskRoot),
+				}, nil
 			}
 		}
 		return nil, errors.New("general-task: neither goal spec nor task root provided")

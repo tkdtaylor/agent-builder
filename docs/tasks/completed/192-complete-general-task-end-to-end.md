@@ -2,7 +2,7 @@
 
 **Project:** agent-builder
 **Created:** 2026-12-30
-**Status:** ready
+**Status:** completed
 **Model tier:** balanced
 
 ## Goal
@@ -30,8 +30,8 @@ Task 183 added `CompleterExecutor` and `internal/recipe/generaltask`, leaving fo
 ## Readiness gate
 
 - [x] Test spec `docs/tasks/test-specs/192-complete-general-task-end-to-end-test-spec.md` exists
-- [ ] Task 188 merged
-- [ ] Task 191 merged
+- [x] Task 188 merged
+- [x] Task 191 merged
 
 ## Implementation outline
 
@@ -48,10 +48,10 @@ Task 183 added `CompleterExecutor` and `internal/recipe/generaltask`, leaving fo
 
 ## Acceptance criteria
 
-- [ ] [REQ-192-01] TC-192-01: Repo-less `orchestrate` starts without `TaskRoot`/`Worktree`/`PublishRemote` and executes `general-task` goals end to end while failing coding sub-goals cleanly at dispatch.
-- [ ] [REQ-192-02] TC-192-02: `runtime.Run` with `general-task` and unset `Worktree`/`OutputFile` surfaces the generated artifact without silent deletion.
-- [ ] [REQ-192-03] TC-192-03/04: Completer routing skips `codex-cli`, `TaskRoot` markdown tasks pass file contents to `Completer`, and `CompleterExecutor` injects `PriorFailure` on retry.
-- [ ] [REQ-192-04] TC-192-05: `-race` suite and `make check` pass.
+- [x] [REQ-192-01] TC-192-01: Repo-less `orchestrate` starts without `TaskRoot`/`Worktree`/`PublishRemote` and executes `general-task` goals end to end while failing coding sub-goals cleanly at dispatch.
+- [x] [REQ-192-02] TC-192-02: `runtime.Run` with `general-task` and unset `Worktree`/`OutputFile` surfaces the generated artifact without silent deletion.
+- [x] [REQ-192-03] TC-192-03/04: Completer routing skips `codex-cli`, `TaskRoot` markdown tasks pass file contents to `Completer`, and `CompleterExecutor` injects `PriorFailure` on retry.
+- [x] [REQ-192-04] TC-192-05: `-race` suite and `make check` pass.
 
 ## Verification plan
 

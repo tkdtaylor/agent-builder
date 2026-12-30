@@ -515,7 +515,7 @@ func assembleOrchestrate(config Config, ov assembleOverrides) (orchestrateConfig
 	}
 
 	// 7. Base runtime.Config from env (reuses the run path's contract).
-	baseConfig, err := runtimewiring.ConfigFromEnv(os.Getenv)
+	baseConfig, err := runtimewiring.BaseConfigFromEnv(os.Getenv)
 	if err != nil {
 		cleanup()
 		return orchestrateConfig{}, noop, fmt.Errorf("orchestrate: build base config: %w", err)

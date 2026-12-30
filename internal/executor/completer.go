@@ -59,12 +59,22 @@ func (c *ollamaCompleter) Complete(ctx context.Context, entry registry.RegistryE
 	return resp.Message.Content, nil
 }
 
+// SupportsCompleter reports whether harness supports non-agentic single-shot
+// completion via CompleterForEntry.
+func SupportsCompleter(harness registry.HarnessDriver) bool {
+	switch harness {
+	case registry.HarnessOllamaNative, registry.HarnessClaudeCLI, registry.HarnessAntigravityCLI:
+		return true
+	default:
+		return false
+	}
+}
+
 // CompleterForEntry returns the single-shot Completer for the entry's harness.
 // It dispatches on entry.Harness:
-//   - HarnessOllamaNative → the ollama-native completer.
-//   - HarnessClaudeCLI / HarnessCodexCLI / HarnessGeminiCLI → fail-closed with
+//   - HarnessOllamaNative / HarnessClaudeCLI / HarnessAntigravityCLI -> supported completer.
+//   - HarnessCodexCLI / HarnessGeminiCLI / unknown harness -> fail-closed with
 //     a typed ErrSingleShotUnsupported error (never silently wrong: ADR 053 §2).
-//   - unknown harness → fail-closed with ErrSingleShotUnsupported.
 func CompleterForEntry(entry registry.RegistryEntry) (Completer, error) {
 	switch entry.Harness {
 	case registry.HarnessOllamaNative:
