@@ -296,13 +296,13 @@ func writeln(w io.Writer, args ...any) {
 
 func newProductionGate() Verifier {
 	g, err := gate.New(
+		gate.CodeScannerStep{},
+		gate.DepScanStep{},
+		gate.GoFmtStep{},
 		gate.GoBuildStep{},
 		gate.GoVetStep{},
 		gate.GoTestStep{},
-		gate.GoFmtStep{},
 		gate.GolangciLintStep{},
-		gate.DepScanStep{},
-		gate.CodeScannerStep{},
 	)
 	if err != nil {
 		panic(fmt.Sprintf("construct production gate: %v", err))

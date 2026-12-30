@@ -2,7 +2,7 @@
 
 **Project:** agent-builder
 **Created:** 2026-12-30
-**Status:** ready
+**Status:** completed
 **Model tier:** balanced
 
 ## Goal
@@ -43,10 +43,10 @@ Ensure malware and supply-chain scanners execute before any Go build or test ste
 
 ## Acceptance criteria
 
-- [ ] [REQ-186-01] TC-186-01/02: `CodeScannerStep` and `DepScanStep` execute before `go` steps; `vendor/` without `go.sum` fails closed and nested `go.sum` files are scanned.
-- [ ] [REQ-186-02] TC-186-03/04: Gate scrubs ambient secrets, caps output size, rejects 0-step gates and blank paths, and kills hung step process groups on cancel.
-- [ ] [REQ-186-03] TC-186-05/06/07: `Publisher` uses `request.Worktree`, disables `.git/hooks`, blocks refspec/flag injection and protected branches, and skips closed/merged PRs.
-- [ ] [REQ-186-04] TC-186-08: `-race` tests and `make check` pass.
+- [x] [REQ-186-01] TC-186-01/02: `CodeScannerStep` and `DepScanStep` execute before `go` steps; `vendor/` without `go.sum` fails closed and nested `go.sum` files are scanned.
+- [x] [REQ-186-02] TC-186-03/04: Gate scrubs ambient secrets, caps output size, rejects 0-step gates and blank paths, and kills hung step process groups on cancel.
+- [x] [REQ-186-03] TC-186-05/06/07: `Publisher` uses `request.Worktree`, disables `.git/hooks`, blocks refspec/flag injection and protected branches, and skips closed/merged PRs.
+- [x] [REQ-186-04] TC-186-08: `-race` tests and `make check` pass.
 
 ## Verification plan
 

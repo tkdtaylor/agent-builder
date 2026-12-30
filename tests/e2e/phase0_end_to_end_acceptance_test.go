@@ -26,7 +26,7 @@ func TestPhase0EndToEndAcceptance(t *testing.T) {
 		}
 
 		publishLog := readFile(t, fixture.publishLog)
-		if !strings.Contains(publishLog, "git push origin task/034-branch-pr-publication") ||
+		if !strings.Contains(publishLog, "git -c core.hooksPath=/dev/null push origin -- task/034-branch-pr-publication") ||
 			!strings.Contains(publishLog, "gh pr create --head task/034-branch-pr-publication --fill") {
 			t.Fatalf("TC-002 publish log = %q, want branch push and PR create", publishLog)
 		}
@@ -41,7 +41,8 @@ func TestPhase0EndToEndAcceptance(t *testing.T) {
 		assertEventContains(t, events, "command", "command", "verify worktree "+fixture.worktree)
 		assertEventContains(t, events, "stdout", "data", "task 001 selected")
 		assertEventContains(t, events, "stdout", "data", "executor attempt completed: branch=task/034-branch-pr-publication")
-		assertEventContains(t, events, "stdout", "data", "gate passed: PASS go build ./...")
+		assertEventContains(t, events, "stdout", "data", "gate passed: PASS code-scanner")
+		assertEventContains(t, events, "stdout", "data", "PASS go build ./...")
 		assertEventContains(t, events, "stdout", "data", "publication recorded: branch=task/034-branch-pr-publication pr=https://github.com/acme/e2e/pull/34")
 		assertEventContains(t, events, "command", "command", "finish task 001 outcome=completed branch=task/034-branch-pr-publication pr=https://github.com/acme/e2e/pull/34")
 		assertEventContains(t, events, "run_finished", "outcome", "completed")

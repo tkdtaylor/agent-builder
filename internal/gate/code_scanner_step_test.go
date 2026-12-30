@@ -3,6 +3,7 @@ package gate
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -76,8 +77,8 @@ func withFakeCodeScanner(t *testing.T, body, pwdFile string) {
 	binDir := t.TempDir()
 	script := "#!/bin/sh\n"
 	if pwdFile != "" {
-		script += "pwd > \"$CODE_SCANNER_PWD_FILE\"\n"
-		t.Setenv("CODE_SCANNER_PWD_FILE", pwdFile)
+		quoted := "'" + strings.ReplaceAll(pwdFile, "'", "'\"'\"'") + "'"
+		script += "pwd > " + quoted + "\n"
 	}
 	script += body
 

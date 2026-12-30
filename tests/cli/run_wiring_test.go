@@ -50,7 +50,7 @@ func TestRuntimeRunWiresPhase0Pipeline(t *testing.T) {
 	if launcherLog := readRuntimeText(t, fixture.launcherLog); !strings.Contains(launcherLog, "cmd=-c true") {
 		t.Fatalf("TC-001 fake launcher log = %q, want containment probe", launcherLog)
 	}
-	if publishLog := readRuntimeText(t, fixture.publishLog); !strings.Contains(publishLog, "git push origin task/028-default-run-wiring") ||
+	if publishLog := readRuntimeText(t, fixture.publishLog); !strings.Contains(publishLog, "git -c core.hooksPath=/dev/null push origin -- task/028-default-run-wiring") ||
 		!strings.Contains(publishLog, "gh pr create --head task/028-default-run-wiring --fill") {
 		t.Fatalf("TC-001 publish log = %q, want git push and gh pr create", publishLog)
 	}
@@ -61,7 +61,8 @@ func TestRuntimeRunWiresPhase0Pipeline(t *testing.T) {
 	assertRunRecordContains(t, events, "command", "command", "attempt task 001")
 	assertRunRecordContains(t, events, "command", "command", "verify worktree")
 	assertRunRecordContains(t, events, "stdout", "data", "executor attempt completed: branch=task/028-default-run-wiring")
-	assertRunRecordContains(t, events, "stdout", "data", "gate passed: PASS go build ./...")
+	assertRunRecordContains(t, events, "stdout", "data", "gate passed: PASS code-scanner")
+	assertRunRecordContains(t, events, "stdout", "data", "PASS go build ./...")
 	assertRunRecordContains(t, events, "stdout", "data", "publication recorded: branch=task/028-default-run-wiring pr=https://github.com/acme/runfixture/pull/28")
 	assertRunRecordContains(t, events, "run_finished", "outcome", "completed")
 	t.Logf("TC-005 runtime run completed one configured task and persisted run_finished: %s", lastRunRecordLine(t, fixture.recordPath))

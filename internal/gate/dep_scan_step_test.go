@@ -108,8 +108,8 @@ func withFakeDepScan(t *testing.T, body, argvFile string) {
 	binDir := t.TempDir()
 	script := "#!/bin/sh\n"
 	if argvFile != "" {
-		script += "{ pwd; for a in \"$@\"; do printf '%s\\n' \"$a\"; done; } > \"$DEPSCAN_ARGV_FILE\"\n"
-		t.Setenv("DEPSCAN_ARGV_FILE", argvFile)
+		quoted := "'" + strings.ReplaceAll(argvFile, "'", "'\"'\"'") + "'"
+		script += "{ pwd; for a in \"$@\"; do printf '%s\\n' \"$a\"; done; } > " + quoted + "\n"
 	}
 	script += body
 
