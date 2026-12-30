@@ -128,22 +128,23 @@ func ShellExecCommand(envPairs [][2]string, unsetKeys []string, prog string, arg
 }
 
 func isValidEnvIdent(s string) bool {
-	if s == "" {
+	if s == "" || !isEnvKeyStart(s[0]) {
 		return false
 	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if i == 0 {
-			if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_') {
-				return false
-			}
-		} else {
-			if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
-				return false
-			}
+	for i := 1; i < len(s); i++ {
+		if !isEnvKeyChar(s[i]) {
+			return false
 		}
 	}
 	return true
+}
+
+func isEnvKeyStart(c byte) bool {
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'
+}
+
+func isEnvKeyChar(c byte) bool {
+	return isEnvKeyStart(c) || (c >= '0' && c <= '9')
 }
 
 // Request is the complete input to one contained command run.
