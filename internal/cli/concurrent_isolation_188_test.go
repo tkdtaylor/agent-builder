@@ -88,12 +88,6 @@ func (e gitBranchCodingExecutor188) Run(ctx context.Context, task supervisor.Tas
 	if out, err := exec.CommandContext(ctx, "git", "-C", e.worktree, "checkout", "-b", branch).CombinedOutput(); err != nil {
 		return supervisor.Result{}, fmt.Errorf("git checkout -b %s: %w (%s)", branch, err, string(out))
 	}
-	if out, err := exec.CommandContext(ctx, "git", "-C", e.worktree, "config", "user.email", "worker@example.com").CombinedOutput(); err != nil {
-		return supervisor.Result{}, fmt.Errorf("git config email: %w (%s)", err, string(out))
-	}
-	if out, err := exec.CommandContext(ctx, "git", "-C", e.worktree, "config", "user.name", "Worker").CombinedOutput(); err != nil {
-		return supervisor.Result{}, fmt.Errorf("git config name: %w (%s)", err, string(out))
-	}
 
 	safeName := strings.NewReplacer("-", "_", "/", "_").Replace(task.ID)
 	goFile := filepath.Join(e.worktree, "sub_"+safeName+".go")
@@ -104,7 +98,13 @@ func (e gitBranchCodingExecutor188) Run(ctx context.Context, task supervisor.Tas
 	if out, err := exec.CommandContext(ctx, "git", "-C", e.worktree, "add", "-A").CombinedOutput(); err != nil {
 		return supervisor.Result{}, fmt.Errorf("git add: %w (%s)", err, string(out))
 	}
-	if out, err := exec.CommandContext(ctx, "git", "-C", e.worktree, "commit", "-m", "implement "+task.ID).CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(
+		ctx,
+		"git", "-C", e.worktree,
+		"-c", "user.email=worker@example.com",
+		"-c", "user.name=Worker",
+		"commit", "-m", "implement "+task.ID,
+	).CombinedOutput(); err != nil {
 		return supervisor.Result{}, fmt.Errorf("git commit: %w (%s)", err, string(out))
 	}
 	return supervisor.Result{Branch: branch, OK: true}, nil
@@ -206,8 +206,9 @@ func TestTC188_01_ConcurrentCodingAndGeneralTaskSubGoalsExecuteInDistinctWorktre
 		spawnPlan:   policy.DecisionAllow,
 		spawnWorker: map[string]policy.Decision{},
 	}
+	stdoutBuf := discard()
 	oc, cleanup, err := assembleOrchestrate(
-		Config{Stdout: discard(), Stderr: discard()},
+		Config{Stdout: stdoutBuf, Stderr: discard()},
 		assembleOverrides{
 			policyClient:    pol,
 			planner:         orchestrator.NewStructuredPlanner("coding-agent", "general-task"),
@@ -223,7 +224,10 @@ func TestTC188_01_ConcurrentCodingAndGeneralTaskSubGoalsExecuteInDistinctWorktre
 	defer cleanup()
 
 	if err := runControlLoop(context.Background(), oc); err != nil {
-		t.Fatalf("runControlLoop: %v", err)
+		t.Fatalf("runControlLoop: %v\nstdout:\n%s", err, stdoutBuf.String())
+	}
+	if reportOut := stdoutBuf.String(); strings.Contains(reportOut, "worker failed sub-goal") || strings.Contains(reportOut, "[FAIL]") {
+		t.Fatalf("unexpected sub-goal failure in orchestrate report:\n%s", reportOut)
 	}
 
 	if got := barrier.maxObserved.Load(); got < 4 {

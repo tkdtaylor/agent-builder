@@ -49,6 +49,28 @@ func (s nonSealingSink) Seal() error {
 	return nil
 }
 
+var (
+	baseWorktreeLocksMu sync.Mutex
+	baseWorktreeLocks   = make(map[string]*sync.Mutex)
+)
+
+// lockBaseWorktree acquires and returns the process-wide mutex for a base git
+// worktree so concurrent git worktree add/remove/prune metadata calls against
+// the same .git directory do not race on .git/config.lock or .git/worktrees.
+// Worker execution itself runs outside this lock.
+func lockBaseWorktree(baseWorktree string) *sync.Mutex {
+	key := filepath.Clean(baseWorktree)
+	baseWorktreeLocksMu.Lock()
+	mu, ok := baseWorktreeLocks[key]
+	if !ok {
+		mu = &sync.Mutex{}
+		baseWorktreeLocks[key] = mu
+	}
+	baseWorktreeLocksMu.Unlock()
+	mu.Lock()
+	return mu
+}
+
 // prepareSubGoalWorktree provisions an isolated workspace per dispatched sub-goal
 // (ADR 067, task 188):
 //   - Completer-mode recipes (e.g. general-task) always allocate a dedicated
@@ -86,14 +108,20 @@ func prepareSubGoalWorktree(ctx context.Context, sub orchestrator.SubGoal, base 
 	if err != nil {
 		return "", noop, fmt.Errorf("orchestrate dispatch: create worktree temp dir for %q: %w", sub.Task.ID, err)
 	}
-	subWorktree := filepath.Join(parentDir, "worktree")
+	subWorktree := filepath.Join(parentDir, filepath.Base(parentDir))
+
+	wtMu := lockBaseWorktree(baseWorktree)
 	addCmd := exec.CommandContext(ctx, "git", "-C", baseWorktree, "worktree", "add", "--detach", subWorktree, "HEAD")
-	if out, err := addCmd.CombinedOutput(); err != nil {
+	out, addErr := addCmd.CombinedOutput()
+	wtMu.Unlock()
+	if addErr != nil {
 		_ = os.RemoveAll(parentDir)
-		return "", noop, fmt.Errorf("orchestrate dispatch: git worktree add for %q: %w (%s)", sub.Task.ID, err, strings.TrimSpace(string(out)))
+		return "", noop, fmt.Errorf("orchestrate dispatch: git worktree add for %q: %w (%s)", sub.Task.ID, addErr, strings.TrimSpace(string(out)))
 	}
 
 	cleanup := func() {
+		mu := lockBaseWorktree(baseWorktree)
+		defer mu.Unlock()
 		_ = exec.Command("git", "-C", baseWorktree, "worktree", "remove", "--force", subWorktree).Run()
 		_ = os.RemoveAll(parentDir)
 		_ = exec.Command("git", "-C", baseWorktree, "worktree", "prune").Run()
