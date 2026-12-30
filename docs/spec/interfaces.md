@@ -171,10 +171,10 @@ explicitly so failure modes and version pinning are visible.
 | Go toolchain | `go build ./...`, `go vet ./...`, `go test ./...` in the target worktree | process `PATH`; Go version supplied by the runtime environment | Missing `go` fails the Step; non-zero exit fails the Step with combined stdout/stderr |
 | gofmt | `gofmt -l .` in the target worktree | process `PATH`; Go version supplied by the runtime environment | Missing `gofmt` fails the Step; non-zero exit fails the Step; non-empty output fails the Step as formatting drift |
 | golangci-lint | `golangci-lint run` in the target worktree | process `PATH`; version supplied by the runtime environment | Missing `golangci-lint` fails the Step; non-zero exit fails the Step with combined stdout/stderr |
-| dep-scan Go scanner | `dep-scan check --registry go --lockfile go.sum --lockfile-type go` in the target worktree when `go.sum` is present; passes without invocation when `go.sum` is absent (no third-party deps) | process `PATH`; version supplied by the runtime environment | Missing `go.sum` passes the Step; with `go.sum` present, missing `dep-scan` fails the Step with "missing tool" message; non-zero exit fails the Step with combined stdout/stderr |
-| code-scanner | `code-scanner` in the target worktree | process `PATH`; version supplied by the runtime environment | Missing `code-scanner` fails the Step; non-zero exit fails the Step with combined stdout/stderr |
-| git | `git push <remote> <branch>` in the target worktree | process `PATH` or `AGENT_BUILDER_GIT_CLI`; optional token supplied as `GIT_TOKEN` from `AGENT_BUILDER_GIT_TOKEN` | Missing binary, push rejection, auth failure, or non-zero exit fails publication and redacts configured token values from surfaced output |
-| GitHub CLI | `gh pr view --head <branch> --json url,number --jq .url`; `gh pr create --head <branch> --fill` in the target worktree | process `PATH` or `AGENT_BUILDER_GH_CLI`; optional token supplied as `GH_TOKEN` and `GITHUB_TOKEN` from `AGENT_BUILDER_GITHUB_TOKEN` | Missing binary, auth failure, malformed repository state, or PR creation failure fails publication and redacts configured token values from surfaced output |
+| dep-scan Go scanner | `dep-scan check --registry go --lockfile <rel-go.sum> --lockfile-type go` in the target worktree for every root or nested `go.sum`; fails closed if `vendor/` exists without a corresponding non-empty `go.sum`; passes without invocation only when neither `go.sum` nor `vendor/` exists | process `PATH`; version supplied by the runtime environment | `vendor/` without `go.sum` fails closed; with `go.sum` present, missing `dep-scan` fails the Step with "missing tool" message; non-zero exit fails the Step with bounded stdout/stderr |
+| code-scanner | `code-scanner` in the target worktree | process `PATH`; version supplied by the runtime environment | Missing `code-scanner` fails the Step; non-zero exit fails the Step with bounded stdout/stderr |
+| git | `git check-ref-format --branch <branch>` and `git -c core.hooksPath=/dev/null push <remote> -- <branch>` in `request.Worktree` | process `PATH` or `AGENT_BUILDER_GIT_CLI`; scrubbed subprocess env with optional token supplied as `GIT_TOKEN` from `AGENT_BUILDER_GIT_TOKEN` | Invalid/flag/refspec/protected branch fails before subprocess invocation; missing binary, push rejection, auth failure, or non-zero exit fails publication and redacts configured token values from surfaced output |
+| GitHub CLI | `gh pr view --head <branch> --json url,number,state` (reused only when `state == "OPEN"`); `gh pr create --head <branch> --fill` in `request.Worktree` | process `PATH` or `AGENT_BUILDER_GH_CLI`; scrubbed subprocess env with optional token supplied as `GH_TOKEN` and `GITHUB_TOKEN` from `AGENT_BUILDER_GITHUB_TOKEN` | Non-open PRs (`CLOSED`/`MERGED`) are ignored in favor of `gh pr create`; missing binary, context cancellation, auth failure, malformed repository state, or PR creation failure fails publication and redacts configured token values from surfaced output |
 
 ---
 
@@ -184,19 +184,39 @@ Interfaces *within* agent-builder that are stable contracts between modules. A p
 public API that isn't listed here is an implementation detail — callers should not depend
 on it, and promotion to this list is a deliberate decision (often via ADR).
 
-### Interface: `gate.Step`
+### Interface: `gate.Step` and `gate.Gate`
 
 ```go
+const MaxStepOutputBytes = 1 << 20
+
+var (
+	ErrNoSteps           = errors.New("gate: no steps configured")
+	ErrNilStep           = errors.New("gate: nil step")
+	ErrBlankStepName     = errors.New("gate: blank step name")
+	ErrDuplicateStepName = errors.New("gate: duplicate step name")
+	ErrBlankRepoPath     = errors.New("gate: blank repo path")
+)
+
 type Step interface {
 	Name() string
 	Run(repoPath string) StepResult
 }
+
+type ContextStep interface {
+	Step
+	RunContext(ctx context.Context, repoPath string) StepResult
+}
+
+func New(steps ...Step) (*Gate, error)
+func (g *Gate) Verify(repoPath string) Verdict
+func (g *Gate) VerifyContext(ctx context.Context, repoPath string) Verdict
+func (g *Gate) Blocks() bool
 ```
 
-- **Implementors:** `gate.GoBuildStep`, `gate.GoVetStep`, `gate.GoTestStep`, `gate.GoFmtStep`, `gate.GolangciLintStep`, `gate.DepScanStep`, `gate.CodeScannerStep`, and future concrete checks.
-- **Consumers:** `gate.Gate`.
-- **Stability:** governed by ADR 002 and updated with any task that changes gate behavior.
-- **Required behavior:** each Step is blocking. It receives the repo worktree path, returns captured output in its StepResult, and reports pass/fail through `OK`.
+- **Implementors:** `gate.CodeScannerStep`, `gate.DepScanStep`, `gate.GoFmtStep`, `gate.GoBuildStep`, `gate.GoVetStep`, `gate.GoTestStep`, `gate.GolangciLintStep` (all implementing both `Step` and `ContextStep`), and recipe-specific checks.
+- **Consumers:** `gate.Gate`, `internal/runtime`, and `internal/cli`.
+- **Stability:** governed by ADR 002 and ADR 067, and updated with any task that changes gate behavior.
+- **Required behavior:** `gate.New` rejects empty step lists (`ErrNoSteps`), nil steps, blank names, and duplicate names. Production gates order `CodeScannerStep` and `DepScanStep` ahead of `GoFmtStep`, `GoBuildStep`, `GoVetStep`, `GoTestStep`, and `GolangciLintStep`. Each command-backed Step scrubs `cmd.Env` to a minimal toolchain whitelist, bounds captured output to `MaxStepOutputBytes` with a truncation marker, runs in its own process group (`Setpgid: true`), and terminates the entire process group on `VerifyContext` cancellation. Blank `repoPath` fails closed (`Verdict{OK: false}`) without running in the host CWD.
 
 ### Interface: supervisor gate seam
 
@@ -209,7 +229,7 @@ type Gate interface {
 - **Implementors:** `*gate.Gate` and test fakes.
 - **Consumers:** supervisor/agent-loop code that needs the machine-checkable definition of done.
 - **Stability:** governed by ADR 002.
-- **Required behavior:** `Verify` has no skip or bypass parameter. It returns OK only when every configured blocking step passes.
+- **Required behavior:** `Verify` has no skip or bypass parameter. It returns OK only when every configured blocking step passes on a non-blank `repoPath`.
 
 ### Interface: `supervisor.Executor`
 
@@ -1366,6 +1386,13 @@ type Result struct {
 ### Concrete publisher: `publisher.GitHubCLI`
 
 ```go
+var (
+	ErrBlankBranch   = errors.New("publisher: blank branch")
+	ErrBlankRemote   = errors.New("publisher: blank remote")
+	ErrInvalidBranch = errors.New("publisher: invalid branch")
+	ErrInvalidRemote = errors.New("publisher: invalid remote")
+)
+
 type GitHubCLIConfig struct {
 	GitPath     string
 	GHPath      string
@@ -1379,8 +1406,9 @@ func NewGitHubCLI(config GitHubCLIConfig) *GitHubCLI
 func (p *GitHubCLI) Publish(context.Context, publisher.Request) (publisher.Result, error)
 ```
 
-- **Outbound calls:** `git push <remote> <branch>` runs first. `gh pr view --head <branch> --json url,number --jq .url` reuses an existing PR when available. `gh pr create --head <branch> --fill` creates the PR artifact when no existing PR is found.
-- **Auth contract:** `GitToken`, when supplied, is passed as `GIT_TOKEN`. `GitHubToken`, when supplied, is passed as `GH_TOKEN` and `GITHUB_TOKEN`. The publisher does not read arbitrary host-home credential files itself, and it redacts configured token values from command output embedded in errors.
+- **Worktree and validation contract:** `Publish` resolves `request.Worktree` ahead of `GitHubCLIConfig.Worktree` and sets `cmd.Dir` to that resolved worktree on every `git` and `gh` invocation. Before invoking any subprocess, `Publish` validates `request.Branch` against git ref rules (rejecting leading `-`, `+`, `:`, `/`, `.`, trailing `/` or `.`, `..`, `//`, `@{`, control/whitespace characters, forbidden ref characters, `.lock` components, and protected/reserved targets `main`, `master`, `HEAD`, `@` with `ErrInvalidBranch`) and rejects flag-shaped remotes (`ErrInvalidRemote`).
+- **Outbound calls:** `git check-ref-format --branch <branch>` confirms ref validity, followed by `git -c core.hooksPath=/dev/null push <remote> -- <branch>` so untrusted `.git/hooks` inside the worktree never execute on the host. Next, `gh pr view --head <branch> --json url,number,state` reuses an existing PR only when its parsed JSON `state` equals `"OPEN"`; `CLOSED` and `MERGED` PRs are ignored. If `ctx.Err()` is nil and no `OPEN` PR exists, `gh pr create --head <branch> --fill` creates a new PR artifact.
+- **Auth and environment contract:** Subprocess `cmd.Env` is scrubbed to a minimal safe git/gh environment whitelist (`PATH`, `HOME`, `TMPDIR`, `USER`, `LOGNAME`, locale, `XDG_CONFIG_HOME`, `GH_CONFIG_DIR`, `GH_HOST`, `SSH_AUTH_SOCK`, TLS cert/proxy vars, plus `GIT_TERMINAL_PROMPT=0` and `GH_PROMPT_DISABLED=1`) so unrelated host secrets do not leak into `git` or `gh`. `GitToken`, when supplied, is passed as `GIT_TOKEN`. `GitHubToken`, when supplied, is passed as `GH_TOKEN` and `GITHUB_TOKEN`. Configured token values are redacted from command output embedded in errors.
 
 ### Interface: exec-sandbox `run()` adapter seam
 

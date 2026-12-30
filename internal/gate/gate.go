@@ -4,6 +4,7 @@
 package gate
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -11,6 +12,9 @@ import (
 )
 
 var (
+	// ErrNoSteps means a Gate was constructed without any verification steps.
+	ErrNoSteps = errors.New("gate: no steps configured")
+
 	// ErrNilStep means a Gate was configured with a nil Step.
 	ErrNilStep = errors.New("gate: nil step")
 
@@ -19,12 +23,22 @@ var (
 
 	// ErrDuplicateStepName means two configured Steps share the same name.
 	ErrDuplicateStepName = errors.New("gate: duplicate step name")
+
+	// ErrBlankRepoPath means Verify or VerifyContext received an empty or whitespace-only path.
+	ErrBlankRepoPath = errors.New("gate: blank repo path")
 )
 
 // Step is one blocking verification check in the gate.
 type Step interface {
 	Name() string
 	Run(repoPath string) StepResult
+}
+
+// ContextStep is an optional extension implemented by Steps that observe
+// context cancellation and deadlines.
+type ContextStep interface {
+	Step
+	RunContext(ctx context.Context, repoPath string) StepResult
 }
 
 // Blocker is a marker interface that identifies a gate as a real, blocking verifier.
@@ -61,6 +75,10 @@ type registeredStep struct {
 
 // New returns a Gate configured with the supplied ordered steps.
 func New(steps ...Step) (*Gate, error) {
+	if len(steps) == 0 {
+		return nil, ErrNoSteps
+	}
+
 	registered := make([]registeredStep, 0, len(steps))
 	seen := make(map[string]struct{}, len(steps))
 
@@ -89,14 +107,63 @@ func New(steps ...Step) (*Gate, error) {
 
 // Verify runs every configured blocking step until all pass or one fails.
 func (g *Gate) Verify(repoPath string) Verdict {
+	return g.VerifyContext(context.Background(), repoPath)
+}
+
+// VerifyContext runs every configured blocking step with context cancellation
+// until all pass, one fails, or ctx is cancelled.
+func (g *Gate) VerifyContext(ctx context.Context, repoPath string) Verdict {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if g == nil || len(g.steps) == 0 {
+		return Verdict{
+			OK: false,
+			Results: []StepResult{
+				{
+					Name:   "gate",
+					OK:     false,
+					Output: ErrNoSteps.Error(),
+				},
+			},
+		}
+	}
+	if strings.TrimSpace(repoPath) == "" {
+		return Verdict{
+			OK: false,
+			Results: []StepResult{
+				{
+					Name:   "gate",
+					OK:     false,
+					Output: ErrBlankRepoPath.Error(),
+				},
+			},
+		}
+	}
+
 	verdict := Verdict{
 		OK:      true,
 		Results: make([]StepResult, 0, len(g.steps)),
 	}
 
 	for _, step := range g.steps {
+		if err := ctx.Err(); err != nil {
+			verdict.OK = false
+			verdict.Results = append(verdict.Results, StepResult{
+				Name:   step.name,
+				OK:     false,
+				Output: fmt.Sprintf("gate cancelled: %v", err),
+			})
+			return verdict
+		}
+
 		start := time.Now()
-		result := step.step.Run(repoPath)
+		var result StepResult
+		if ctxStep, ok := step.step.(ContextStep); ok {
+			result = ctxStep.RunContext(ctx, repoPath)
+		} else {
+			result = step.step.Run(repoPath)
+		}
 		result.Name = step.name
 		result.Duration = time.Since(start)
 

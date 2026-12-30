@@ -124,23 +124,13 @@ func TestVerifyShortCircuitsOnFirstFailingStep(t *testing.T) {
 	}
 }
 
-func TestVerifyWithNoStepsIsOKWithEmptyResults(t *testing.T) {
+func TestNewRejectsZeroSteps(t *testing.T) {
 	g, err := New()
-	if err != nil {
-		t.Fatalf("New() error = %v", err)
+	if !errors.Is(err, ErrNoSteps) {
+		t.Fatalf("New() error = %v, want %v", err, ErrNoSteps)
 	}
-
-	first := g.Verify("/tmp/repo")
-	second := g.Verify("/tmp/repo")
-
-	if !first.OK || !second.OK {
-		t.Fatalf("empty gate OK values = %v, %v; want both true", first.OK, second.OK)
-	}
-	if len(first.Results) != 0 || len(second.Results) != 0 {
-		t.Fatalf("empty gate result lengths = %d, %d; want both 0", len(first.Results), len(second.Results))
-	}
-	if len(first.Results) > 0 && len(second.Results) > 0 && &first.Results[0] == &second.Results[0] {
-		t.Fatal("Verify returned shared results backing storage")
+	if g != nil {
+		t.Fatalf("New() gate = %#v, want nil", g)
 	}
 }
 
@@ -150,6 +140,11 @@ func TestNewRejectsInvalidSteps(t *testing.T) {
 		steps   []Step
 		wantErr error
 	}{
+		{
+			name:    "empty",
+			steps:   nil,
+			wantErr: ErrNoSteps,
+		},
 		{
 			name:    "nil",
 			steps:   []Step{nil},

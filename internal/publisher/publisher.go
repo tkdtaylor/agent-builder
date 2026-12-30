@@ -4,12 +4,14 @@ package publisher
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/tkdtaylor/agent-builder/internal/supervisor"
@@ -21,7 +23,36 @@ var (
 
 	// ErrBlankRemote means a caller attempted publication without a remote.
 	ErrBlankRemote = errors.New("publisher: blank remote")
+
+	// ErrInvalidBranch means a caller supplied a disallowed, protected, or malformed git branch ref.
+	ErrInvalidBranch = errors.New("publisher: invalid branch")
+
+	// ErrInvalidRemote means a caller supplied a flag-shaped or invalid git remote name.
+	ErrInvalidRemote = errors.New("publisher: invalid remote")
 )
+
+var allowedPublisherEnvVars = []string{
+	"PATH",
+	"HOME",
+	"TMPDIR",
+	"USER",
+	"LOGNAME",
+	"LANG",
+	"LC_ALL",
+	"LC_CTYPE",
+	"XDG_CONFIG_HOME",
+	"GH_CONFIG_DIR",
+	"GH_HOST",
+	"SSH_AUTH_SOCK",
+	"SSL_CERT_FILE",
+	"SSL_CERT_DIR",
+	"HTTPS_PROXY",
+	"HTTP_PROXY",
+	"NO_PROXY",
+	"https_proxy",
+	"http_proxy",
+	"no_proxy",
+}
 
 // Request describes one verified branch that should become a PR artifact.
 type Request struct {
@@ -83,37 +114,130 @@ func NewGitHubCLI(config GitHubCLIConfig) *GitHubCLI {
 	}
 }
 
-// Publish pushes the branch and returns an existing or newly-created PR artifact.
+// Publish pushes the branch and returns an existing OPEN PR or a newly-created PR artifact.
 func (p *GitHubCLI) Publish(ctx context.Context, request Request) (Result, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	request.Worktree = firstNonBlank(request.Worktree, p.worktree)
 	request.Remote = firstNonBlank(request.Remote, p.remote)
 	request.Branch = strings.TrimSpace(request.Branch)
 	if request.Branch == "" {
 		return Result{}, ErrBlankBranch
 	}
+	if err := validateBranch(request.Branch); err != nil {
+		return Result{}, err
+	}
 	if request.Remote == "" {
 		return Result{}, ErrBlankRemote
 	}
+	if strings.HasPrefix(request.Remote, "-") {
+		return Result{}, fmt.Errorf("%w: %q", ErrInvalidRemote, request.Remote)
+	}
 
-	if _, err := p.run(ctx, p.gitPath, "push", request.Remote, request.Branch); err != nil {
+	if _, err := p.run(ctx, request.Worktree, p.gitPath, "check-ref-format", "--branch", request.Branch); err != nil {
+		return Result{}, fmt.Errorf("%w %q: %w", ErrInvalidBranch, request.Branch, err)
+	}
+
+	if _, err := p.run(ctx, request.Worktree, p.gitPath, "-c", "core.hooksPath=/dev/null", "push", request.Remote, "--", request.Branch); err != nil {
 		return Result{}, fmt.Errorf("publisher: git push branch %s: %w", request.Branch, err)
 	}
 
-	if output, err := p.run(ctx, p.ghPath, "pr", "view", "--head", request.Branch, "--json", "url,number", "--jq", ".url"); err == nil {
-		return resultFromOutput(request.Branch, output), nil
+	if output, err := p.run(ctx, request.Worktree, p.ghPath, "pr", "view", "--head", request.Branch, "--json", "url,number,state"); err == nil {
+		if openResult, ok := parseOpenPRView(request.Branch, output); ok {
+			return openResult, nil
+		}
 	}
 
-	output, err := p.run(ctx, p.ghPath, "pr", "create", "--head", request.Branch, "--fill")
+	if err := ctx.Err(); err != nil {
+		return Result{}, fmt.Errorf("publisher: context cancelled before gh pr create for branch %s: %w", request.Branch, err)
+	}
+
+	output, err := p.run(ctx, request.Worktree, p.ghPath, "pr", "create", "--head", request.Branch, "--fill")
 	if err != nil {
 		return Result{}, fmt.Errorf("publisher: gh pr create for branch %s: %w", request.Branch, err)
 	}
 	return resultFromOutput(request.Branch, output), nil
 }
 
-func (p *GitHubCLI) run(ctx context.Context, name string, args ...string) (string, error) {
+func validateBranch(branch string) error {
+	normalized := branch
+	if strings.HasPrefix(strings.ToLower(normalized), "refs/heads/") {
+		normalized = normalized[len("refs/heads/"):]
+	}
+	if branch == "@" ||
+		strings.EqualFold(branch, "main") ||
+		strings.EqualFold(branch, "master") ||
+		strings.EqualFold(branch, "HEAD") ||
+		strings.EqualFold(normalized, "main") ||
+		strings.EqualFold(normalized, "master") ||
+		strings.EqualFold(normalized, "HEAD") {
+		return fmt.Errorf("%w: protected or reserved target %q", ErrInvalidBranch, branch)
+	}
+	if strings.HasPrefix(branch, "-") ||
+		strings.HasPrefix(branch, "+") ||
+		strings.HasPrefix(branch, ":") ||
+		strings.HasPrefix(branch, "/") ||
+		strings.HasPrefix(branch, ".") ||
+		strings.HasSuffix(branch, "/") ||
+		strings.HasSuffix(branch, ".") {
+		return fmt.Errorf("%w: %q", ErrInvalidBranch, branch)
+	}
+	if strings.Contains(branch, "..") ||
+		strings.Contains(branch, "//") ||
+		strings.Contains(branch, "@{") {
+		return fmt.Errorf("%w: %q", ErrInvalidBranch, branch)
+	}
+	for _, r := range branch {
+		if r <= 0x20 || r == 0x7f {
+			return fmt.Errorf("%w: control or whitespace character in %q", ErrInvalidBranch, branch)
+		}
+		switch r {
+		case '~', '^', ':', '?', '*', '[', '\\':
+			return fmt.Errorf("%w: forbidden ref character %q in %q", ErrInvalidBranch, r, branch)
+		}
+	}
+	for _, part := range strings.Split(branch, "/") {
+		if part == "" || strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") {
+			return fmt.Errorf("%w: invalid component %q in %q", ErrInvalidBranch, part, branch)
+		}
+	}
+	return nil
+}
+
+type ghPRView struct {
+	URL    string `json:"url"`
+	Number int    `json:"number"`
+	State  string `json:"state"`
+}
+
+func parseOpenPRView(branch, output string) (Result, bool) {
+	var view ghPRView
+	if err := json.Unmarshal([]byte(strings.TrimSpace(output)), &view); err != nil {
+		return Result{}, false
+	}
+	if strings.TrimSpace(view.State) != "OPEN" {
+		return Result{}, false
+	}
+	var res Result
+	if strings.TrimSpace(view.URL) != "" {
+		res = resultFromOutput(branch, view.URL)
+	} else {
+		res = Result{Branch: branch}
+	}
+	if res.PRID == "" && view.Number > 0 {
+		res.PRID = strconv.Itoa(view.Number)
+	}
+	if res.PRURL == "" && res.PRID == "" {
+		return Result{}, false
+	}
+	return res, true
+}
+
+func (p *GitHubCLI) run(ctx context.Context, worktree, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
-	if strings.TrimSpace(p.worktree) != "" {
-		cmd.Dir = p.worktree
+	if strings.TrimSpace(worktree) != "" {
+		cmd.Dir = worktree
 	}
 	cmd.Env = p.commandEnv()
 
@@ -131,7 +255,13 @@ func (p *GitHubCLI) run(ctx context.Context, name string, args ...string) (strin
 }
 
 func (p *GitHubCLI) commandEnv() []string {
-	env := os.Environ()
+	env := make([]string, 0, len(allowedPublisherEnvVars)+5)
+	for _, key := range allowedPublisherEnvVars {
+		if val, ok := os.LookupEnv(key); ok {
+			env = append(env, key+"="+val)
+		}
+	}
+	env = append(env, "GIT_TERMINAL_PROMPT=0", "GH_PROMPT_DISABLED=1")
 	if p.gitToken != "" {
 		env = append(env, "GIT_TOKEN="+p.gitToken)
 	}

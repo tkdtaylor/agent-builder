@@ -356,12 +356,11 @@ func TestVerifyMissingGateToolFailsBeforeSuccess_TC003(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("TC-003 runtime exit code = %d, want 1; stdout=%q stderr=%q", code, stdout, stderr)
 	}
-	if !strings.Contains(stdout, "PASS go build ./...") ||
-		!strings.Contains(stdout, "PASS go vet ./...") ||
-		!strings.Contains(stdout, "PASS go test ./...") ||
-		!strings.Contains(stdout, "PASS gofmt -l .") ||
-		!strings.Contains(stdout, "PASS golangci-lint run") {
-		t.Fatalf("TC-003 stdout = %q, want earlier Gate steps to pass", stdout)
+	if !strings.Contains(stdout, "PASS code-scanner") {
+		t.Fatalf("TC-003 stdout = %q, want code-scanner step to pass before dep-scan", stdout)
+	}
+	if strings.Contains(stdout, "PASS go build ./...") {
+		t.Fatalf("TC-003 stdout = %q, must not run go build after dep-scan fails", stdout)
 	}
 	if !strings.Contains(stdout, "FAIL dep-scan") || !strings.Contains(stdout, "missing tool") {
 		t.Fatalf("TC-003 stdout = %q, want missing dep-scan failure", stdout)

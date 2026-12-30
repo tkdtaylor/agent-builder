@@ -51,7 +51,7 @@ printf 'https://github.com/acme/repo/pull/34\n'
 		t.Fatalf("TC-001 result = %+v, want PR URL and number", result)
 	}
 	log := readText(t, logPath)
-	if !strings.Contains(log, "git push origin task/034-branch-pr-publication") {
+	if !strings.Contains(log, "git -c core.hooksPath=/dev/null push origin -- task/034-branch-pr-publication") {
 		t.Fatalf("TC-001 git push log = %q, want branch push", log)
 	}
 	if !strings.Contains(log, "gh pr view --head task/034-branch-pr-publication") ||

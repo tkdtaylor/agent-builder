@@ -25,11 +25,11 @@ Behaviors are numbered `B-001`, `B-002`, … sequentially. Numbers are stable re
 
 ### B-001: Run the verification gate as an ordered blocking sequence
 
-- **Trigger:** A caller invokes the gate with a target repository worktree path.
-- **Response:** The gate runs each registered Step in registration order, records a `StepResult` for each executed Step, and returns a `Verdict`. A passing Verdict contains every configured Step result. A failing Verdict stops at the first failed Step and contains no later Step results.
-- **Side effects:** The gate itself writes no persistent state. Individual Steps may spawn subprocesses or read files inside the supplied worktree.
-- **Failure modes:** If any Step returns `OK == false`, the Verdict returns `OK == false` and exposes the failing Step's captured output.
-- **References:** ADR 002; `docs/tasks/test-specs/002-gate-orchestrator-core-test-spec.md`.
+- **Trigger:** A caller invokes `Verify(repoPath)` or `VerifyContext(ctx, repoPath)` on a constructed `gate.Gate` with a non-blank target repository worktree path.
+- **Response:** Construction via `gate.New` requires at least one non-nil Step with a unique non-blank name (rejecting zero-step gates with `ErrNoSteps`). In the production gate (`runtime` and `cli`), `CodeScannerStep` and `DepScanStep` run first before `GoFmtStep`, `GoBuildStep`, `GoVetStep`, `GoTestStep`, and `GolangciLintStep`, ensuring malware and supply-chain scanners complete before any Go build or test executes. Each command-backed Step runs in its own process group (`Setpgid: true`) with `cmd.Env` scrubbed to a minimal toolchain whitelist (`PATH`, `HOME`, `TMPDIR`, `GOPATH`, `GOMODCACHE`, `GOCACHE`, `GOROOT`, `GOFLAGS`, `GOPROXY`, `GOSUMDB`, `GOLANGCI_LINT_CACHE`) and combined output bounded to `MaxStepOutputBytes` (1 MiB) with a truncation suffix. The gate records a `StepResult` for each executed Step in registration order and returns a `Verdict`, stopping at the first failed Step or context cancellation.
+- **Side effects:** The gate itself writes no persistent state. Individual Steps spawn isolated process-group subprocesses or read files inside the supplied worktree. On context cancellation or deadline expiry, `VerifyContext` kills the active Step's entire process group (`SIGKILL` to `-pgid`) so grandchild processes holding stdout/stderr pipes open cannot outlive the Step.
+- **Failure modes:** Zero-step construction returns `ErrNoSteps`. A blank or whitespace-only `repoPath` fails closed immediately with `Verdict{OK: false}` (`ErrBlankRepoPath`) without executing any Step in the host process working directory. If any Step returns `OK == false` or `ctx` is cancelled, the Verdict returns `OK == false` and exposes the failing Step's bounded output.
+- **References:** ADR 002; ADR 067; `docs/tasks/test-specs/002-gate-orchestrator-core-test-spec.md`; `docs/tasks/test-specs/186-harden-gate-and-publisher-test-spec.md`.
 
 ### B-002: Run native Go verification steps against the target worktree
 
@@ -50,10 +50,10 @@ Behaviors are numbered `B-001`, `B-002`, … sequentially. Numbers are stable re
 ### B-005: Run dep-scan against the target worktree
 
 - **Trigger:** A gate is configured with the dep-scan Step and invoked with a target repository worktree path.
-- **Response:** If the worktree has no `go.sum` (no third-party dependencies), the Step returns a pass (OK=true) without invoking the scanner. If `go.sum` is present, the Step shells out in the supplied worktree to `dep-scan check --registry go --lockfile go.sum --lockfile-type go` and returns a StepResult. The scanner's exit code represents the high-or-above severity gate.
-- **Side effects:** The Step spawns a local `dep-scan` subprocess with the target worktree as the working directory when `go.sum` is present. It writes no persistent state itself.
-- **Failure modes:** When `go.sum` is absent, the Step passes (no external dependencies to scan). When `go.sum` is present, any non-zero scanner exit fails the Step and surfaces combined stdout/stderr, including CVE findings. A missing `dep-scan` binary with `go.sum` present is a hard failure that identifies the missing tool.
-- **References:** `docs/tasks/test-specs/061-inbox-dep-scan-fix-test-spec.md`.
+- **Response:** The Step walks the worktree recursively (pruning `.git`) to discover root and nested `go.sum` lockfiles and any `vendor/` directories. If any `vendor/` directory exists without a corresponding non-empty `go.sum` in its module directory, the Step fails closed immediately without skipping dependency verification. If no `go.sum` files and no `vendor/` directories exist anywhere in the worktree (no third-party Go dependencies), the Step returns `OK == true` without invoking the scanner. Otherwise, for each discovered `go.sum` in deterministic sorted order, the Step invokes `dep-scan check --registry go --lockfile <rel-go.sum> --lockfile-type go` in the worktree and returns a `StepResult`. The scanner's exit code represents the high-or-above severity gate.
+- **Side effects:** The Step spawns a scrubbed `dep-scan` subprocess per discovered `go.sum` with the target worktree as the working directory. It writes no persistent state itself.
+- **Failure modes:** A `vendor/` directory without a corresponding `go.sum` (or a non-empty `vendor/` paired with an empty `go.sum`) fails closed naming `vendor` and `go.sum`. When one or more `go.sum` files exist, any non-zero scanner exit fails the Step on the first failing lockfile and surfaces bounded stdout/stderr, including CVE findings. A missing `dep-scan` binary when a `go.sum` is present is a hard failure that identifies the missing tool.
+- **References:** ADR 034; ADR 067; `docs/tasks/test-specs/061-inbox-dep-scan-fix-test-spec.md`; `docs/tasks/test-specs/186-harden-gate-and-publisher-test-spec.md`.
 
 ### B-006: Run code-scanner against the target worktree
 
@@ -172,10 +172,10 @@ Behaviors are numbered `B-001`, `B-002`, … sequentially. Numbers are stable re
 ### B-020: Publish verified branches as PR artifacts
 
 - **Trigger:** The default run wiring receives a bounded retry outcome whose final attempt passed the Gate and carries a non-empty executor branch.
-- **Response:** The branch publisher pushes the branch to the configured remote, checks for an existing PR for the branch, and otherwise asks GitHub CLI to create a PR. The returned PR URL or identifier is written to run output evidence.
-- **Side effects:** The publisher invokes `git push <remote> <branch>` and GitHub CLI `gh pr` commands in the configured worktree. Publication command evidence is written through the RunRecord command/stdout/stderr stream when a RunRecord is configured.
-- **Failure modes:** Blank branch, blank remote, git push failure, GitHub CLI failure, auth failure, or PR creation failure returns a non-success run outcome. Configured git/GitHub token values are redacted from publisher errors, CLI stderr, and RunRecord events.
-- **References:** `docs/tasks/test-specs/034-branch-pr-publication-test-spec.md`.
+- **Response:** The branch publisher validates the branch ref and remote before spawning any subprocess (rejecting leading `-`, `+`, `:`, `/`, `.`, trailing `/` or `.`, `..`, `//`, `@{`, control/whitespace characters, forbidden git ref characters, `.lock` components, and protected/reserved targets `main`, `master`, `HEAD`, `@`, plus flag-shaped remotes), verifies the branch with `git check-ref-format --branch`, pushes the branch with hooks disabled (`git -c core.hooksPath=/dev/null push <remote> -- <branch>`), checks for an existing `OPEN` PR (`gh pr view --head <branch> --json url,number,state`), and otherwise creates a new PR (`gh pr create --head <branch> --fill`) when the context is still active. The returned PR URL or identifier is written to run output evidence.
+- **Side effects:** All `git` and `gh` subprocesses run inside the resolved `request.Worktree` (falling back to `GitHubCLIConfig.Worktree` only when `request.Worktree` is blank), with `.git/hooks` disabled on push and `cmd.Env` scrubbed to a safe git/gh variable whitelist plus explicit `GIT_TOKEN`, `GH_TOKEN`, and `GITHUB_TOKEN` values when configured. Closed or merged PRs returned by `gh pr view` are ignored so a fresh PR is opened. Publication command evidence is written through the RunRecord command/stdout/stderr stream when a RunRecord is configured.
+- **Failure modes:** Blank branch (`ErrBlankBranch`), invalid/protected/refspec/flag-shaped branch (`ErrInvalidBranch`), blank remote (`ErrBlankRemote`), flag-shaped remote (`ErrInvalidRemote`), `git check-ref-format` failure, `git push` failure, context cancellation before `gh pr create`, GitHub CLI failure, auth failure, or PR creation failure returns a non-success run outcome. Invalid branch or remote inputs fail before invoking `git` or `gh`. Configured git/GitHub token values are redacted from publisher errors, CLI stderr, and RunRecord events.
+- **References:** ADR 067; `docs/tasks/test-specs/034-branch-pr-publication-test-spec.md`; `docs/tasks/test-specs/186-harden-gate-and-publisher-test-spec.md`.
 
 ### B-022: Route policy `require_approval` to needs-human with a distinct status reason from `deny`
 

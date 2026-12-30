@@ -27,7 +27,7 @@ func TestBranchPRPublication(t *testing.T) {
 		t.Fatalf("TC-001 stdout = %q, want completed run", stdout)
 	}
 	publishLog := readFile(t, fixture.publishLog)
-	if !strings.Contains(publishLog, "git push origin task/034-branch-pr-publication") ||
+	if !strings.Contains(publishLog, "git -c core.hooksPath=/dev/null push origin -- task/034-branch-pr-publication") ||
 		!strings.Contains(publishLog, "gh pr create --head task/034-branch-pr-publication --fill") {
 		t.Fatalf("TC-001 publish log = %q, want push and PR create", publishLog)
 	}

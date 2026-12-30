@@ -1759,13 +1759,13 @@ func writeStderr(streams supervisor.RunStreams, format string, args ...any) {
 
 func newProductionGate() (supervisor.Gate, error) {
 	verifier, err := gate.New(
+		gate.CodeScannerStep{},
+		gate.DepScanStep{},
+		gate.GoFmtStep{},
 		gate.GoBuildStep{},
 		gate.GoVetStep{},
 		gate.GoTestStep{},
-		gate.GoFmtStep{},
 		gate.GolangciLintStep{},
-		gate.DepScanStep{},
-		gate.CodeScannerStep{},
 	)
 	if err != nil {
 		return nil, fmt.Errorf("construct production gate: %w", err)
