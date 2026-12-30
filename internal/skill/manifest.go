@@ -22,6 +22,9 @@ type Manifest struct {
 	Name string
 	// Description is a short human-facing summary, also matched by SelectForGoal.
 	Description string
+	// Keywords lists natural-language words or multi-word phrases matched
+	// case-insensitively on word boundaries by SelectForGoal (ADR 067).
+	Keywords []string
 	// RecipeName is the internal/recipe.Register name this skill executes through.
 	RecipeName string
 	// RequiredPermissions declares the permissions this skill needs. Declared now,

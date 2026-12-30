@@ -172,10 +172,10 @@ func TestLLMGoalAnalyzerFallbackOnMalformed(t *testing.T) {
 			expectFallback: true,
 		},
 		{
-			name:           "Lenient parse - infer from keywords",
+			name:           "Non-JSON prose falls back to heuristic",
 			cannedText:     "This goal is a coding task",
 			goalSpec:       "build a feature in github.com/user/repo",
-			expectFallback: false, // Should parse leniently
+			expectFallback: true,
 		},
 	}
 

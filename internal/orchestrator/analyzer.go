@@ -71,6 +71,14 @@ type GoalAnalyzer interface {
 	Analyze(goal supervisor.Task) (GoalAnalysis, error)
 }
 
+// ContextGoalAnalyzer is an optional extension of GoalAnalyzer that threads a
+// caller-supplied context.Context into goal classification (e.g. LLM analysis).
+// Orchestrator prefers AnalyzeContext when implemented and falls back to Analyze.
+type ContextGoalAnalyzer interface {
+	GoalAnalyzer
+	AnalyzeContext(ctx context.Context, goal supervisor.Task) (GoalAnalysis, error)
+}
+
 // HeuristicGoalAnalyzer is the deterministic, rule-based analyzer (no LLM, no IO).
 // It is the seam's floor; the LLM analyzer (task 140) improves accuracy.
 type HeuristicGoalAnalyzer struct{}
@@ -78,8 +86,16 @@ type HeuristicGoalAnalyzer struct{}
 // NewHeuristicGoalAnalyzer constructs a HeuristicGoalAnalyzer.
 func NewHeuristicGoalAnalyzer() *HeuristicGoalAnalyzer { return &HeuristicGoalAnalyzer{} }
 
-// Compile-time assertion: *HeuristicGoalAnalyzer satisfies GoalAnalyzer.
-var _ GoalAnalyzer = (*HeuristicGoalAnalyzer)(nil)
+// Compile-time assertion: *HeuristicGoalAnalyzer satisfies ContextGoalAnalyzer.
+var _ ContextGoalAnalyzer = (*HeuristicGoalAnalyzer)(nil)
+
+// AnalyzeContext implements ContextGoalAnalyzer.AnalyzeContext.
+func (a *HeuristicGoalAnalyzer) AnalyzeContext(ctx context.Context, goal supervisor.Task) (GoalAnalysis, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return GoalAnalysis{}, ctx.Err()
+	}
+	return a.Analyze(goal)
+}
 
 // interrogatives are the leading words that mark a spec as a question.
 var interrogatives = map[string]bool{

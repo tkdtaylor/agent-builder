@@ -14,16 +14,38 @@ import (
 	"github.com/tkdtaylor/agent-builder/internal/supervisor"
 )
 
-// spyClarifier counts Clarify calls and allows configuring returns.
+// spyClarifier counts Clarify calls and allows configuring returns safely under -race.
 type spyClarifier struct {
+	mu        sync.Mutex
 	ready     bool
 	questions []string
 	calls     int
 }
 
-func (s *spyClarifier) Clarify(goal supervisor.Task) (orchestrator.Clarification, error) {
+func (s *spyClarifier) Clarify(_ supervisor.Task) (orchestrator.Clarification, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.calls++
-	return orchestrator.Clarification{Ready: s.ready, Questions: s.questions}, nil
+	qs := make([]string, len(s.questions))
+	copy(qs, s.questions)
+	return orchestrator.Clarification{Ready: s.ready, Questions: qs}, nil
+}
+
+func (s *spyClarifier) setResponse(ready bool, questions []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ready = ready
+	if questions == nil {
+		s.questions = nil
+		return
+	}
+	s.questions = append([]string(nil), questions...)
+}
+
+func (s *spyClarifier) callCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls
 }
 
 // TC-128-06: Clarifying linger loop drains the mailbox and exits on MsgConfirm
@@ -99,25 +121,29 @@ func TestTC128_06_ClarifyingLingerLoop(t *testing.T) {
 		t.Fatalf("expected goal state StateClarifying, got %v", st)
 	}
 
-	if clar.calls != 1 {
-		t.Fatalf("expected clarifier to be called 1 time, got %d", clar.calls)
+	// BeginGoal projects StateClarifying immediately before calling ClarifyAndReport;
+	// wait boundedly for the initial Clarify call to complete.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && clar.callCount() < 1 {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if got := clar.callCount(); got != 1 {
+		t.Fatalf("expected clarifier to be called 1 time, got %d", got)
 	}
 
+	clar.setResponse(true, nil)
 	mboxes.deliver(supervisor.Message{Kind: supervisor.MsgInfo, GoalID: "goal-1", Text: "repo: github.com/tkdtaylor/exec-sandbox"})
 
-	clar.ready = true
-	clar.questions = nil
-
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) && clar.calls < 2 {
-		time.Sleep(10 * time.Millisecond)
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && clar.callCount() < 2 {
+		time.Sleep(2 * time.Millisecond)
 	}
-	if clar.calls != 2 {
-		t.Fatalf("expected clarifier to be called 2 times after info, got %d", clar.calls)
+	if got := clar.callCount(); got != 2 {
+		t.Fatalf("expected clarifier to be called 2 times after info, got %d", got)
 	}
 
-	if !strings.Contains(actor.goal.Spec, "github.com/tkdtaylor/exec-sandbox") {
-		t.Errorf("expected goal spec to contain folded info, got %q", actor.goal.Spec)
+	if gotSpec := actor.snapshotGoal().Spec; !strings.Contains(gotSpec, "github.com/tkdtaylor/exec-sandbox") {
+		t.Errorf("expected goal spec to contain folded info, got %q", gotSpec)
 	}
 
 	mboxes.deliver(supervisor.Message{Kind: supervisor.MsgConfirm, GoalID: "goal-1"})
@@ -131,5 +157,14 @@ func TestTC128_06_ClarifyingLingerLoop(t *testing.T) {
 	st, _ := reg.Get("goal-1")
 	if st.State == orchestrator.StateClarifying {
 		t.Errorf("goal is still in StateClarifying after MsgConfirm")
+	}
+
+	select {
+	case err := <-loopDone:
+		if err != nil {
+			t.Fatalf("runControlLoop: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("control loop did not drain")
 	}
 }

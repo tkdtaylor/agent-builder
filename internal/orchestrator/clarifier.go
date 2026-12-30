@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"context"
 	"strings"
 
 	"github.com/tkdtaylor/agent-builder/internal/skill"
@@ -19,12 +20,31 @@ type Clarifier interface {
 	Clarify(goal supervisor.Task) (Clarification, error)
 }
 
+// ContextClarifier is an optional extension of Clarifier that threads a
+// caller-supplied context.Context into clarification (e.g. LLM clarification).
+// Orchestrator prefers ClarifyContext when implemented and falls back to Clarify.
+type ContextClarifier interface {
+	Clarifier
+	ClarifyContext(ctx context.Context, goal supervisor.Task) (Clarification, error)
+}
+
 // HeuristicClarifier is a deterministic, rule-based Clarifier v1 (no LLM, no IO).
 type HeuristicClarifier struct{}
+
+// Compile-time assertion: *HeuristicClarifier satisfies ContextClarifier.
+var _ ContextClarifier = (*HeuristicClarifier)(nil)
 
 // NewHeuristicClarifier constructs a HeuristicClarifier.
 func NewHeuristicClarifier() *HeuristicClarifier {
 	return &HeuristicClarifier{}
+}
+
+// ClarifyContext implements ContextClarifier.ClarifyContext.
+func (c *HeuristicClarifier) ClarifyContext(ctx context.Context, goal supervisor.Task) (Clarification, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return Clarification{}, ctx.Err()
+	}
+	return c.Clarify(goal)
 }
 
 // Clarify implements Clarifier.Clarify.

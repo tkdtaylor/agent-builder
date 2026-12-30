@@ -105,13 +105,14 @@ func (o *Orchestrator) ContinueAnswer(ctx context.Context, goalID, text string) 
 	return nil
 }
 
-// EndConversation marks a conversing goal terminal (StateDone) and drops its
-// history. Called by the goal actor on cancel / source EOF.
+// EndConversation drops a conversing goal's history and transitions it to
+// StateDone unless it has already been cancelled (preserving StateCancelled).
+// Called by the goal actor on cancel / source EOF.
 func (o *Orchestrator) EndConversation(goalID string) {
 	o.convMu.Lock()
 	delete(o.conversations, goalID)
 	o.convMu.Unlock()
-	o.registry.SetState(goalID, StateDone)
+	o.registry.SetStateIfNotCancelled(goalID, StateDone)
 }
 
 // IsConversing reports whether a goal is currently in a multi-turn conversation.

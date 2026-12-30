@@ -160,8 +160,8 @@ func (r *StatusRegistry) Register(goalID string, state GoalState) {
 }
 
 // SetState transitions a goal's lifecycle state. If the goal is not registered it
-// is created at this state (so an actor that bypassed Register — e.g. a direct
-// Handle call in a unit test — still projects). A nil registry is a no-op.
+// is created at this state (so an actor that bypassed Register - e.g. a direct
+// Handle call in a unit test - still projects). A nil registry is a no-op.
 func (r *StatusRegistry) SetState(goalID string, state GoalState) {
 	if r == nil {
 		return
@@ -172,6 +172,27 @@ func (r *StatusRegistry) SetState(goalID string, state GoalState) {
 	if !ok {
 		g = &GoalStatus{GoalID: goalID}
 		r.goals[goalID] = g
+	}
+	g.State = state
+	g.UpdatedAt = r.now()
+}
+
+// SetStateIfNotCancelled transitions a goal's lifecycle state unless the goal
+// has already been marked StateCancelled, so conversation teardown never
+// overwrites an explicit cancellation with StateDone.
+func (r *StatusRegistry) SetStateIfNotCancelled(goalID string, state GoalState) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	g, ok := r.goals[goalID]
+	if !ok {
+		g = &GoalStatus{GoalID: goalID}
+		r.goals[goalID] = g
+	}
+	if g.State == StateCancelled {
+		return
 	}
 	g.State = state
 	g.UpdatedAt = r.now()
