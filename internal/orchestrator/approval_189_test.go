@@ -87,7 +87,7 @@ func TestTC189_06_PauseForApprovalPersistsAwaitingAndBlocksCrashRestartDispatch(
 				records[0].Status, runstore.StatusAwaitingApproval)
 		}
 
-		if err := o2.ResumeFromRecord(context.Background(), records[0]); err == nil {
+		if _, err := o2.ResumeFromRecord(context.Background(), records[0]); err == nil {
 			t.Fatal("ResumeFromRecord succeeded on StatusAwaitingApproval record; want refusal error")
 		} else if !strings.Contains(err.Error(), "awaiting") {
 			t.Errorf("ResumeFromRecord error = %q, want substring 'awaiting'", err.Error())
@@ -150,7 +150,7 @@ func TestTC189_06_PauseForApprovalPersistsAwaitingAndBlocksCrashRestartDispatch(
 			t.Fatalf("rehydrated record = {Status:%q Pending:%+v}, want StatusAwaitingApproval with 1 pending item",
 				records[0].Status, records[0].Pending)
 		}
-		if err := o2.ResumeFromRecord(context.Background(), records[0]); err == nil {
+		if _, err := o2.ResumeFromRecord(context.Background(), records[0]); err == nil {
 			t.Fatal("ResumeFromRecord succeeded on sub-goal awaiting-approval record; want refusal error")
 		} else if !strings.Contains(err.Error(), "awaiting") {
 			t.Errorf("ResumeFromRecord error = %q, want substring 'awaiting'", err.Error())
