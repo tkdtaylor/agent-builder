@@ -66,18 +66,18 @@ Behaviors are numbered `B-001`, `B-002`, … sequentially. Numbers are stable re
 ### B-007: Select the next ready roadmap task without writing task state
 
 - **Trigger:** A caller asks the task source for parsed candidates or the next task.
-- **Response:** The task source reads the roadmap and configured task directories through `fs.FS`, parses each task file into a candidate, sorts candidates by task ID, and returns the first ready task whose dependencies are completed.
+- **Response:** The task source reads the roadmap and configured task directories through `fs.FS`, parses each task file into a candidate, normalizes the primary `**Status:**` token after stripping trailing parenthetical or punctuation qualifiers (mapping `completed`/`done`/`✅` to `completed`, `active`/`in progress`/`🟡`/`⏳` to `active`, `blocked`/`⚠️` to `blocked`, `needs-human` to `needs-human`, and `ready`/`backlog`/`❌`/`◻️` to `ready`), sorts candidates numerically by leading integer task ID prefix (so `99 < 101 < 1000`), and returns the first ready task whose dependencies are completed.
 - **Side effects:** The task source performs read-side filesystem operations only. It creates no files, opens no write handle, and mutates no task status.
-- **Failure modes:** Missing roadmap reads, unreadable task directories, malformed task metadata, duplicate task IDs, and dependencies that reference no parsed task return errors. When all parsed tasks are blocked, active, completed, or cyclically dependent on incomplete tasks, `Next()` returns no task and no error.
-- **References:** `docs/tasks/test-specs/010-roadmap-task-source-test-spec.md`.
+- **Failure modes:** Missing roadmap reads, unreadable task directories, malformed task metadata, unrecognized or negated status strings (such as `"not completed"`), duplicate task IDs, and dependencies that reference no parsed task return errors. When all parsed tasks are blocked, active, completed, or cyclically dependent on incomplete tasks, `Next()` returns no task and no error.
+- **References:** `docs/tasks/test-specs/010-roadmap-task-source-test-spec.md`; `docs/tasks/test-specs/196-harden-envelope-and-tasksource-test-spec.md`.
 
 ### B-008: Write task status without changing task content
 
 - **Trigger:** A caller asks the task status writer to update one task ID to one of the allowed status markers: `done`, `blocked`, or `needs-human`.
-- **Response:** The writer scans the configured task directories, finds the single task file whose heading matches the task ID, validates that the file has exactly one `**Status:**` metadata line, and rewrites only that line to `**Status:** <target>`. If the task is already at the target status, the call succeeds without changing file bytes.
-- **Side effects:** The matched task source file is rewritten on disk only when the status line changes. Non-status bytes, line ordering, prose, requirement tables, trailing whitespace on other lines, and final newline shape are preserved byte-for-byte.
-- **Failure modes:** Empty task ID, invalid target status, missing task ID, duplicate task ID, missing status line, duplicate status lines, unreadable task directories/files, stat failures, and write failures return errors. Invalid target status is rejected before any task file is opened for writing.
-- **References:** `docs/tasks/test-specs/011-task-status-writer-test-spec.md`.
+- **Response:** The writer scans the configured task directories, finds the single task file whose heading matches the task ID, validates that the file has exactly one case-insensitive `**Status:**` metadata line, and rewrites only that line to `**Status:** <target>`. If the task line is already `**Status:** <target>`, the call succeeds without changing file bytes.
+- **Side effects:** When the status line changes, the writer persists the updated content atomically via a same-directory non-`.md` temporary file, `Chmod` (preserving file permissions, defaulting to `0600`), `Sync()`, and `os.Rename`, so concurrent `tasksource.Source` readers never observe a truncated or duplicate task file. Non-status bytes, line ordering, prose, requirement tables, trailing whitespace on other lines, and final newline shape are preserved byte-for-byte.
+- **Failure modes:** Empty task ID, invalid target status, missing task ID, duplicate task ID, missing status line, duplicate status lines, unreadable task directories/files, stat failures, and atomic write/rename failures return errors and clean up any temporary file. Invalid target status is rejected before any task file is opened for writing.
+- **References:** `docs/tasks/test-specs/011-task-status-writer-test-spec.md`; `docs/tasks/test-specs/196-harden-envelope-and-tasksource-test-spec.md`.
 
 ### B-009: Drive one task through the agent loop
 

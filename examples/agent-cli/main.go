@@ -1,10 +1,11 @@
-// Package main implements the agent-cli operator tool — a laptop-side CLI that
+// Package main implements the agent-cli operator tool: a laptop-side CLI that
 // generates keys for Telegram operator auth, seals+signs commands for the orchestrator,
 // and opens sealed replies.
 package main
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -20,8 +21,11 @@ import (
 )
 
 const (
-	ExitOK    = 0
-	ExitUsage = 2
+	ExitOK      = 0
+	ExitGeneric = 1
+	ExitUsage   = 2
+
+	maxReplyEnvelopeBytes = 1 << 20 // 1 MiB cap on inbound reply envelope JSON
 )
 
 type Config struct {
@@ -313,7 +317,7 @@ func runReplyOpen(config Config, args []string) int {
 		return ExitUsage
 	}
 
-	// Determine envelope source (file, stdin, or flag) — exactly one required
+	// Determine envelope source (file, stdin, or flag): exactly one required
 	positionalArgs := fs.Args()
 	var envelopeJSON []byte
 	var err error
@@ -325,21 +329,31 @@ func runReplyOpen(config Config, args []string) int {
 	}
 
 	if len(positionalArgs) > 0 {
-		// Read from file
-		envelopeJSON, err = os.ReadFile(positionalArgs[0])
+		// Read from file with bounded size
+		f, openErr := os.Open(positionalArgs[0])
+		if openErr != nil {
+			writef(config.Stderr, "error: failed to read envelope file: %v\n", openErr)
+			return ExitGeneric
+		}
+		envelopeJSON, err = readBoundedBytes(f, maxReplyEnvelopeBytes)
+		_ = f.Close()
 		if err != nil {
 			writef(config.Stderr, "error: failed to read envelope file: %v\n", err)
-			return 1
+			return ExitGeneric
 		}
 	} else if envelopeFlag != "" {
-		// Use inline envelope
+		// Use inline envelope with bounded size
+		if int64(len(envelopeFlag)) > maxReplyEnvelopeBytes {
+			writef(config.Stderr, "error: envelope input exceeds maximum size of %d bytes\n", maxReplyEnvelopeBytes)
+			return ExitGeneric
+		}
 		envelopeJSON = []byte(envelopeFlag)
 	} else {
-		// Read from stdin
-		envelopeJSON, err = io.ReadAll(config.Stdin)
+		// Read from stdin with bounded size
+		envelopeJSON, err = readBoundedBytes(config.Stdin, maxReplyEnvelopeBytes)
 		if err != nil {
 			writef(config.Stderr, "error: failed to read from stdin: %v\n", err)
-			return 1
+			return ExitGeneric
 		}
 	}
 
@@ -347,47 +361,51 @@ func runReplyOpen(config Config, args []string) int {
 	keyfileData, err := os.ReadFile(keyfilePath)
 	if err != nil {
 		writef(config.Stderr, "error: failed to read keyfile: %v\n", err)
-		return 1
+		return ExitGeneric
 	}
 
 	var kf KeyFile
 	if err := unmarshalJSON(keyfileData, &kf); err != nil {
 		writef(config.Stderr, "error: failed to parse keyfile JSON: %v\n", err)
-		return 1
+		return ExitGeneric
 	}
 
 	// Decode hex fields from keyfile
 	opXPriv, err := hexDecode(kf.OperatorXPriv)
 	if err != nil {
 		writef(config.Stderr, "error: failed to decode OperatorXPriv hex: %v\n", err)
-		return 1
+		return ExitGeneric
 	}
 	if len(opXPriv) != 32 {
 		writef(config.Stderr, "error: OperatorXPriv must be 32 bytes, got %d\n", len(opXPriv))
-		return 1
+		return ExitGeneric
 	}
 
 	orchEdPub, err := hexDecode(kf.OrchEdPub)
 	if err != nil {
 		writef(config.Stderr, "error: failed to decode OrchEdPub hex: %v\n", err)
-		return 1
+		return ExitGeneric
+	}
+	if len(orchEdPub) != ed25519.PublicKeySize {
+		writef(config.Stderr, "error: invalid OrchEdPub key length: expected %d bytes, got %d\n", ed25519.PublicKeySize, len(orchEdPub))
+		return ExitGeneric
 	}
 
 	orchXPub, err := hexDecode(kf.OrchXPub)
 	if err != nil {
 		writef(config.Stderr, "error: failed to decode OrchXPub hex: %v\n", err)
-		return 1
+		return ExitGeneric
 	}
 	if len(orchXPub) != 32 {
 		writef(config.Stderr, "error: OrchXPub must be 32 bytes, got %d\n", len(orchXPub))
-		return 1
+		return ExitGeneric
 	}
 
 	// Parse envelope JSON
 	var env envelope.Envelope
 	if err := unmarshalJSON(envelopeJSON, &env); err != nil {
 		writef(config.Stderr, "error: malformed envelope JSON: %v\n", err)
-		return 1
+		return ExitGeneric
 	}
 
 	// Prepare key arrays for VerifyAndOpen
@@ -421,7 +439,13 @@ func runReplyOpen(config Config, args []string) int {
 			// Catch-all for any currently-unclassified error (defense against future unclassified failure modes)
 			writef(config.Stderr, "error: envelope processing failed\n")
 		}
-		return 1
+		return ExitGeneric
+	}
+
+	// Assert envelope direction roles (orchestrator -> operator) after signature verification
+	if env.From != "orchestrator" || env.To != "operator" {
+		writef(config.Stderr, "error: envelope role mismatch: expected from=%q to=%q, got from=%q to=%q\n", "orchestrator", "operator", env.From, env.To)
+		return ExitGeneric
 	}
 
 	// Print recovered plaintext to stdout
@@ -434,6 +458,20 @@ func runReplyOpen(config Config, args []string) int {
 
 func writef(w io.Writer, format string, args ...interface{}) {
 	_, _ = fmt.Fprintf(w, format, args...)
+}
+
+func readBoundedBytes(r io.Reader, maxBytes int64) ([]byte, error) {
+	if r == nil {
+		return nil, errors.New("nil reader")
+	}
+	data, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("input exceeds maximum size of %d bytes", maxBytes)
+	}
+	return data, nil
 }
 
 func main() {

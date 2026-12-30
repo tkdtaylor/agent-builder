@@ -11,6 +11,7 @@ import (
 	"path"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/tkdtaylor/agent-builder/internal/supervisor"
@@ -189,18 +190,34 @@ func parseFields(body string) map[string]string {
 	return fields
 }
 
+func stripStatusQualifier(s string) string {
+	for _, sep := range []string{"(", ";", ",", " - "} {
+		if idx := strings.Index(s, sep); idx > 0 {
+			s = strings.TrimSpace(s[:idx])
+		}
+	}
+	return s
+}
+
 func normalizeStatus(raw string) (Status, error) {
-	status := strings.ToLower(strings.TrimSpace(raw))
-	switch {
-	case status == "done", strings.Contains(status, "completed"):
+	s := strings.ToLower(strings.TrimSpace(raw))
+	s = stripStatusQualifier(s)
+	s = strings.Join(strings.Fields(s), " ")
+
+	switch s {
+	case "completed", "done", "✅", "✅ completed", "✅ done", "✅ verified":
 		return StatusCompleted, nil
-	case strings.Contains(status, "active"), strings.Contains(status, "in progress"), strings.Contains(status, "⏳"):
+	case "active", "in progress", "in-progress", "🟡", "⏳",
+		"🟡 active", "🟡 in progress", "🟡 in-progress", "🟡 code merged",
+		"⏳ active", "⏳ in progress", "⏳ in-progress":
 		return StatusActive, nil
-	case strings.Contains(status, "needs-human"):
+	case "needs-human", "needs human":
 		return StatusNeedsHuman, nil
-	case strings.Contains(status, "blocked"), strings.Contains(status, "⚠️"):
+	case "blocked", "⚠️", "⚠", "⚠️ blocked", "⚠ blocked":
 		return StatusBlocked, nil
-	case strings.Contains(status, "backlog"), strings.Contains(status, "ready"), strings.Contains(status, "❌"):
+	case "ready", "backlog", "❌", "◻️", "◻",
+		"❌ ready", "❌ backlog", "❌ not started",
+		"◻️ ready", "◻️ backlog", "◻ ready", "◻ backlog":
 		return StatusReady, nil
 	default:
 		return "", fmt.Errorf("unrecognized status %q", raw)
@@ -251,12 +268,53 @@ func validateCandidates(candidates []Candidate) error {
 	return nil
 }
 
+func leadingIntPrefix(id string) (uint64, string, bool) {
+	i := 0
+	for i < len(id) && id[i] >= '0' && id[i] <= '9' {
+		i++
+	}
+	if i == 0 {
+		return 0, id, false
+	}
+	n, err := strconv.ParseUint(id[:i], 10, 64)
+	if err != nil {
+		return 0, id, false
+	}
+	return n, id[i:], true
+}
+
+func compareTaskIDs(a, b string) int {
+	if a == b {
+		return 0
+	}
+	na, resta, oka := leadingIntPrefix(a)
+	nb, restb, okb := leadingIntPrefix(b)
+	if oka && okb {
+		if na < nb {
+			return -1
+		}
+		if na > nb {
+			return 1
+		}
+		if resta != restb {
+			if resta < restb {
+				return -1
+			}
+			return 1
+		}
+	}
+	if a < b {
+		return -1
+	}
+	return 1
+}
+
 func sortCandidates(candidates []Candidate) {
 	sort.Slice(candidates, func(i, j int) bool {
 		if candidates[i].Task.ID == candidates[j].Task.ID {
 			return candidates[i].Task.Spec < candidates[j].Task.Spec
 		}
-		return candidates[i].Task.ID < candidates[j].Task.ID
+		return compareTaskIDs(candidates[i].Task.ID, candidates[j].Task.ID) < 0
 	})
 }
 

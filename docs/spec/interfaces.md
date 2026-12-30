@@ -138,8 +138,10 @@ Subcommands:
 - `2` — usage error (missing `--keyfile`, both positional arg and `--envelope` given, malformed file path, invalid JSON, unknown keys)
 
 **Security invariants (fail-closed):**
-- Keyfile read errors (missing file, malformed JSON, truncated hex field) exit non-zero before attempting verification or decryption.
-- Tampered payload (mismatched signature, corrupted ciphertext) is detected via signature verification (expensive check first) before decryption; plaintext never appears on stdout if verification/decryption fails.
+- Keyfile read errors (missing file, malformed JSON, invalid hex, or non-32-byte `OperatorXPriv`, `OrchEdPub`, or `OrchXPub` keys) exit non-zero (`1`) before attempting envelope parsing, verification, or decryption.
+- Envelope JSON reads from file, stdin, or `--envelope` are bounded (`1 MiB` max via `io.LimitReader`); oversized inputs exit non-zero (`1`) with empty stdout.
+- Tampered payload (mismatched signature, corrupted ciphertext) is detected via signature verification before decryption; plaintext never appears on stdout if verification/decryption fails.
+- After `envelope.VerifyAndOpen` succeeds, `reply-open` verifies `env.From == "orchestrator" && env.To == "operator"`; swapped or mismatched roles exit `1` (`ExitGeneric`) naming role mismatch on stderr with empty stdout.
 - Wrong recipient key or wrong signer key produces a decryption-failed or signature-verification-failed error with empty stdout.
 - Operator X25519 private key (hex-encoded) and orchestrator public keys are **never logged or printed to stdout/stderr**. Recovered plaintext appearing on stdout is the intended, expected output.
 - Replay-cache is single-shot per invocation (fresh `envelope.NewReplayCache` constructed, not persisted across processes). The same saved envelope can be decrypted in multiple separate invocations.
@@ -1159,19 +1161,31 @@ func Verify(env Envelope, pub ed25519.PublicKey) error
 func VerifySignedOnly(env Envelope, signPub ed25519.PublicKey, cache *ReplayCache) error
 func VerifyAndOpen(env Envelope, signPub ed25519.PublicKey, cache *ReplayCache, recipX25519Priv [32]byte, senderX25519Pub [32]byte) ([]byte, error)
 
-type ReplayCache struct { /* unexported */ }
+const DefaultReplayCacheMaxEntries = 65536
+
+type ReplayCache struct {
+	Window     time.Duration
+	MaxEntries int
+	/* unexported */
+}
 func NewReplayCache(window time.Duration) *ReplayCache
+func NewReplayCacheWithMax(window time.Duration, maxEntries int) *ReplayCache
 func (rc *ReplayCache) Check(nonce string, ts time.Time) error
+func (rc *ReplayCache) Len() int
+func (rc *ReplayCache) Evict()
 
 var ErrUnknownKey error
 var ErrBadSignature error
 var ErrReplay error
+var ErrReplayedNonce error
 var ErrStaleTimestamp error
 var ErrDecryptionFailed error
+var ErrNilReplayCache error
 ```
 
-- **Wire compatibility:** `Envelope.UnmarshalJSON` accepts both string `"ts"` and integer `"ts"` (`int64`). `Envelope.MarshalJSON` emits integer `"ts"` when constructed via `NewNumericTSEnvelope` or when unmarshaled from integer `"ts"`.
-- **Inbound processing order:** inbound signed/sealed messages must execute (1) signature verify, (2) replay cache check, and (3) AEAD decrypt. `VerifyAndOpen` enforces this safe ordering.
+- **Wire compatibility and JCS canonicalization:** `Envelope.UnmarshalJSON` accepts both string `"ts"` and integer `"ts"` (`int64`). `Envelope.MarshalJSON` and `signingBytes` disable HTML escaping (`<`, `>`, `&`) to match RFC 8785 JCS across non-Go `agent-mesh` implementations. `WithNumericTS` and `SignMeshCompatible` convert RFC3339 `TS` strings to Unix integer seconds so `"ts"` marshals as an unquoted JSON integer.
+- **Bounded replay cache:** `ReplayCache` enforces `MaxEntries` (default `65536` via `NewReplayCache`, configurable via `NewReplayCacheWithMax`) with `O(1)` amortized expiry eviction (`2xWindow` horizon) and deterministic FIFO eviction under burst saturation.
+- **Inbound processing order and strictness:** inbound messages execute (1) signature verify, (2) strict RFC3339 or base-10 integer timestamp parse (`strconv.ParseInt`), (3) fail-closed `ReplayCache` check (returning `ErrNilReplayCache` if `cache == nil`), and (4) AEAD decrypt (`VerifyAndOpen`). Both `VerifyAndOpen` and `VerifySignedOnly` reject trailing-junk timestamps and nil replay caches.
 - **Leaf isolation (F-007):** pure leaf absent from the supervisor import graph. Enforced by `make fitness-envelope-isolation`.
 
 ---
@@ -1482,15 +1496,16 @@ func (r *Runner) Run(sandbox.Request) (sandbox.Result, int, error)
 
 ```go
 func New(fsys fs.FS, roadmapPath string, taskDirs ...string) *Source
+func NewMarkdownSource(root string) *Source
 
 func (s *Source) Candidates() ([]Candidate, error)
 func (s *Source) Next() (supervisor.Task, bool, error)
 ```
 
 - **Implementors:** `*tasksource.Source`.
-- **Consumers:** future supervisor/agent-loop task picking code.
-- **Stability:** governed by `docs/tasks/test-specs/010-roadmap-task-source-test-spec.md`.
-- **Required behavior:** the source reads through `fs.FS`, parses task files into deterministic candidate order, returns the first ready task whose dependencies are completed, and exposes no write-side operation.
+- **Consumers:** supervisor/agent-loop task picking code.
+- **Stability:** governed by `docs/tasks/test-specs/010-roadmap-task-source-test-spec.md` and `docs/tasks/test-specs/196-harden-envelope-and-tasksource-test-spec.md`.
+- **Required behavior:** the source reads through `fs.FS`, parses task files into deterministic numeric-prefix ID order (`099 < 101 < 1000`), normalizes primary status tokens (`completed`/`done`/`✅`, `active`/`in progress`/`🟡`/`⏳`, `blocked`/`⚠️`, `needs-human`, `ready`/`backlog`/`❌`/`◻️`) while rejecting negated phrases (`"not completed"`), returns the first ready task whose dependencies are completed, and exposes no write-side operation.
 
 ### Interface: `tasksource.StatusWriter`
 
@@ -1502,8 +1517,8 @@ func (w *StatusWriter) WriteStatus(taskID string, status WritableStatus) (Status
 
 - **Implementors:** `*tasksource.StatusWriter`.
 - **Consumers:** retrying loop status governance code.
-- **Stability:** governed by `docs/tasks/test-specs/011-task-status-writer-test-spec.md`.
-- **Required behavior:** the writer exposes only a task ID plus constrained status marker mutation method. It accepts `WritableStatusDone`, `WritableStatusBlocked`, and `WritableStatusNeedsHuman`; it rejects every other status value before writing. It rewrites exactly one `**Status:**` line in the matched task file and has no API for arbitrary content replacement.
+- **Stability:** governed by `docs/tasks/test-specs/011-task-status-writer-test-spec.md` and `docs/tasks/test-specs/196-harden-envelope-and-tasksource-test-spec.md`.
+- **Required behavior:** the writer exposes only a task ID plus constrained status marker mutation method. It accepts `WritableStatusDone`, `WritableStatusBlocked`, and `WritableStatusNeedsHuman`; it rejects every other status value before writing. It matches `**Status:**` case-insensitively, rewrites exactly one status line to `**Status:** <status>`, persists updates atomically via same-directory non-`.md` temporary file + `Chmod` + `Sync()` + `os.Rename` preserving file permissions, and has no API for arbitrary content replacement.
 
 ### Interface: `loop.TaskSource`
 

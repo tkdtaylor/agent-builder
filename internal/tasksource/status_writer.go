@@ -7,7 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
+
+const statusLinePrefix = "**Status:**"
 
 // WritableStatus is the constrained set of status markers the writer may place
 // in a task source file.
@@ -27,6 +30,7 @@ type StatusWriteResult struct {
 
 // StatusWriter updates only the status marker in task source files.
 type StatusWriter struct {
+	mu       sync.Mutex
 	root     string
 	taskDirs []string
 }
@@ -40,7 +44,7 @@ func NewStatusWriter(root string, taskDirs ...string) *StatusWriter {
 	}
 }
 
-// WriteStatus updates the matching task's **Status:** metadata line.
+// WriteStatus updates the matching task's **Status:** metadata line atomically.
 func (w *StatusWriter) WriteStatus(taskID string, status WritableStatus) (StatusWriteResult, error) {
 	target := strings.TrimSpace(taskID)
 	if target == "" {
@@ -52,6 +56,9 @@ func (w *StatusWriter) WriteStatus(taskID string, status WritableStatus) (Status
 	if w == nil {
 		return StatusWriteResult{}, errors.New("tasksource: nil status writer")
 	}
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
 	match, err := w.findTask(target)
 	if err != nil {
@@ -66,10 +73,51 @@ func (w *StatusWriter) WriteStatus(taskID string, status WritableStatus) (Status
 		return StatusWriteResult{Path: match.path, Changed: false}, nil
 	}
 
-	if err := os.WriteFile(match.path, updated, match.mode); err != nil {
+	if err := writeFileAtomic(match.path, updated, match.mode); err != nil {
 		return StatusWriteResult{}, fmt.Errorf("tasksource: write task file %s: %w", match.path, err)
 	}
 	return StatusWriteResult{Path: match.path, Changed: true}, nil
+}
+
+func writeFileAtomic(targetPath string, data []byte, mode os.FileMode) error {
+	dir := filepath.Dir(targetPath)
+	perm := mode.Perm()
+	if perm == 0 {
+		perm = 0o600
+	}
+
+	tmpFile, err := os.CreateTemp(dir, ".status-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Chmod(perm); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, targetPath); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func validateWritableStatus(status WritableStatus) error {
@@ -140,12 +188,17 @@ func (w *StatusWriter) findTask(taskID string) (statusTaskMatch, error) {
 	return *found, nil
 }
 
+func hasStatusPrefix(content []byte) bool {
+	return len(content) >= len(statusLinePrefix) &&
+		bytes.EqualFold(content[:len(statusLinePrefix)], []byte(statusLinePrefix))
+}
+
 func rewriteStatusLine(body []byte, status WritableStatus) ([]byte, bool, error) {
 	lines := splitLinesKeepingEndings(body)
 	statusIndex := -1
 	for i, line := range lines {
 		content, _ := trimLineEnding(line)
-		if bytes.HasPrefix(content, []byte("**Status:**")) {
+		if hasStatusPrefix(content) {
 			if statusIndex != -1 {
 				return nil, false, errors.New("multiple status lines")
 			}
@@ -157,7 +210,7 @@ func rewriteStatusLine(body []byte, status WritableStatus) ([]byte, bool, error)
 	}
 
 	_, ending := trimLineEnding(lines[statusIndex])
-	replacement := append([]byte("**Status:** "+string(status)), ending...)
+	replacement := append([]byte(statusLinePrefix+" "+string(status)), ending...)
 	if bytes.Equal(lines[statusIndex], replacement) {
 		return body, false, nil
 	}
