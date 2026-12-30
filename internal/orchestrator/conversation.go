@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/tkdtaylor/agent-builder/internal/audit"
+	"github.com/tkdtaylor/agent-builder/internal/supervisor"
 )
 
 // convRole labels a turn in a KindAnswer conversation transcript (ADR 060 §6).
@@ -32,7 +33,7 @@ type conversation struct {
 }
 
 // composeTranscript renders the running conversation into the single prompt the
-// Answerer takes — each brain CLI is stateless single-shot, so context is carried
+// Answerer takes - each brain CLI is stateless single-shot, so context is carried
 // in the prompt. It ends with "Assistant:" to cue the next reply.
 func composeTranscript(c *conversation) string {
 	var b strings.Builder
@@ -65,9 +66,10 @@ func (o *Orchestrator) startConversation(goalID, question, answer string, capabi
 
 // ContinueAnswer handles a follow-up question in a multi-turn conversation (ADR 060
 // §6): it appends the user turn, re-answers with the full transcript as context,
-// reports the reply, and appends the assistant turn — staying in StateConversing.
+// reports the reply, and appends the assistant turn - staying in StateConversing.
 // Read-only inference (no approval), like the opening answer.
 func (o *Orchestrator) ContinueAnswer(ctx context.Context, goalID, text string) error {
+	ctx = supervisor.WithGoalID(ctx, goalID)
 	o.convMu.Lock()
 	conv, ok := o.conversations[goalID]
 	if !ok || conv == nil {

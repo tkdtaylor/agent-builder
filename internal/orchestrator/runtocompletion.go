@@ -195,6 +195,7 @@ func (o *Orchestrator) markRunStoreFailed(goalID string) {
 // escalateExhausted reports the goal's budget exhaustion over statusWriter (if configured)
 // and Reporter, naming the goal ID, the attempt count, and the word "exhausted".
 func (o *Orchestrator) escalateExhausted(ctx context.Context, goalID string, attempt int) {
+	ctx = supervisor.WithGoalID(ctx, goalID)
 	if o.statusWriter != nil {
 		_, _ = o.statusWriter.WriteStatus(goalID, tasksource.WritableStatusNeedsHuman)
 	}

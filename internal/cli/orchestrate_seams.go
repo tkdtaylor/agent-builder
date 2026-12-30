@@ -386,7 +386,7 @@ func (w *reporterStatusWriter) WriteStatus(taskID string, status tasksource.Writ
 	// Format matches "needs-human: goal <taskID> escalated (<status>)" (TC-130-01)
 	msg := fmt.Sprintf("needs-human: goal %s escalated (%s)", taskID, status)
 
-	if err := w.reporter.Report(context.Background(), msg); err != nil {
+	if err := w.reporter.Report(supervisor.WithGoalID(context.Background(), taskID), msg); err != nil {
 		return tasksource.StatusWriteResult{}, fmt.Errorf("reporterStatusWriter: report failed: %w", err)
 	}
 

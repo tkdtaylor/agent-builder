@@ -41,15 +41,17 @@ import (
 // goal is mid-dispatch (ADR 054 §3, REQ-114-01).
 func newStatusHandler(ctx context.Context, reg *orchestrator.StatusRegistry, rep supervisor.Reporter) func(goalID string) {
 	return func(goalID string) {
+		reportCtx := ctx
 		var text string
 		if goalID == "" {
 			text = renderFleetStatus(reg)
 		} else {
+			reportCtx = supervisor.WithGoalID(ctx, goalID)
 			text = renderGoalStatus(reg, goalID)
 		}
 		// Reporter error is swallowed (same convention as routeCommand's report):
 		// a failed report must not halt the control plane.
-		_ = rep.Report(ctx, text)
+		_ = rep.Report(reportCtx, text)
 	}
 }
 

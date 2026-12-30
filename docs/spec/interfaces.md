@@ -614,25 +614,25 @@ type MessageSource interface {
 ```
 
 - **Implementors:** `*cli.envMessageSource` (the env/stdin line-oriented local-test source, see `docs/spec/configuration.md` for the grammar); `cli.goalSourceAdapter` (adapts a goal-only `GoalSource` into a `MessageSource` yielding each goal as a `MsgNewGoal`, preserving the goal-only test/producer path); `*telegram.Adapter` (the live Telegram inbound channel, `AGENT_BUILDER_INBOUND=telegram`).
-- **`telegram.Adapter` construction + termination contract (task 157):** `telegram.NewAdapter(telegram.Config{...})` takes two shutdown-related fields: `Ctx context.Context` (the shutdown-observing seam, set at assembly from the control loop's top-level context; nil => `context.Background()`) and `PollBackoff time.Duration` (the context-aware wait between internal `getUpdates` re-poll attempts; <=0 => 1s). `Adapter.Next()` re-polls internally on an empty or fully-rejected batch and returns `ok=false` **only** when `Ctx` is cancelled, never on a single idle/rejected poll, and it retries a transport failure rather than returning a fatal error (behavior B-040). The `Ctx` is wired end-to-end: `runOrchestrate` creates one cancellable context, threads it through `assembleOrchestrate`/`inboundFromEnv`/`assembleTelegramInbound` into `NewAdapter`, and hands the same context to `runControlLoop`, so one cancel tears down both the adapter's poll loop and the control loop.
-- **Inbound envelope role assertion (task 163):** on the envelope-mode path, after `envelope.VerifyAndOpen` succeeds the adapter also asserts `env.From == "operator" && env.To == "orchestrator"`, mirroring `internal/channel/worker/transport.go`'s `Receiver.verifyOpen` (task 098 SEC-001: do not rely solely on key separation for role correctness). A role-mismatched envelope that otherwise passes `VerifyAndOpen` is rejected before `processPlaintext`/armor is ever invoked, and the rejection emits an `audit.ActionChannelReject` event whose `Detail.Reason` is the distinct string `"role_mismatch"` (not the generic `"envelope_rejected"` fallback), matching the worker transport's reason string for the same underlying check.
+- **`telegram.Adapter` construction, timeout, redaction, and reply-cache contract (tasks 157, 190):** `telegram.NewAdapter(telegram.Config{...})` defaults `HTTPClient` to `&http.Client{Timeout: telegram.DefaultHTTPClientTimeout}` (`45s` = `30s` `DefaultPollTimeoutSeconds` + `15s` headroom, inspectable via `(*Adapter).HTTPClientTimeout() time.Duration`), binds active `Ctx` via `http.NewRequestWithContext` so shutdown aborts an in-flight `/getUpdates` immediately and returns `(supervisor.Message{}, false, nil)`, scrubs `BotToken` (and URL-encoded variants) to `[REDACTED]` on all HTTP/URL/API errors, routes direct user text through `armor.Guard` with `SourceURI: ""` (`armor check input --json`), and shares a bounded `*telegram.GoalCache` (`DefaultMaxGoalCacheEntries = 4096`, inspectable via `(*Adapter).GoalCache()`) keyed by `(chatID int64, msgID int64)` with the outbound Telegram `Reporter` so replies to bot prompts resolve the active `GoalID` without cross-chat collisions.
+- **Inbound envelope role assertion (task 163):** on the envelope-mode path, after `envelope.VerifyAndOpen` succeeds the adapter also asserts `env.From == "operator" && env.To == "orchestrator"`, mirroring `internal/channel/worker/transport.go`'s `Receiver.verifyOpen` (task 098 SEC-001: do not rely solely on key separation for role correctness). A role-mismatched envelope that otherwise passes `VerifyAndOpen` is rejected before `processPlaintext`/armor is ever invoked, and the rejection emits an `audit.ActionChannelReject` event whose `Detail.Reason` is the distinct string `"role_mismatch"`.
 - **Consumers:** `cli.runControlLoop`: the single control-loop goroutine is the ONLY reader of the seam (no concurrent `Next()` races, ADR 054 §1). It routes each `Message` by `Kind`: `MsgNewGoal` -> create the goal's command mailbox, register it `Queued`, spawn a goal actor (register-then-start ordering); `MsgStatus` -> the status handler (task 114; empty GoalID = fleet); `MsgInfo`/`MsgCancel`/`MsgConfirm`/`MsgApprove`/`MsgDeny` -> the addressed goal's per-goal command mailbox (a buffered `chan supervisor.Message` keyed by goalID). An addressed command for an unknown goalID yields a graceful "no such goal" report over the `Reporter`, never a panic, and no mailbox is auto-created.
 - **Why a NEW seam, not a mutated `GoalSource`:** `GoalSource.Next() (Task, bool, error)`
   is left intact because it is also the per-worker, in-box recipe task source
-  (`runtime.Run`'s `GoalSourceFactory` path) — a different inbound seam that must not be
+  (`runtime.Run`'s `GoalSourceFactory` path) - a different inbound seam that must not be
   disturbed (ADR 054 §2 / Consequences).
-- **Package:** `internal/supervisor` — the pure-stdlib signature adds no import to the
+- **Package:** `internal/supervisor` - the pure-stdlib signature adds no import to the
   package, preserving F-003 / F-007 (enforced by `make fitness-supervisor-isolation`).
   `MessageKind.String()` and `Message` carry no crypto/executor/web dependency.
 - **Malformed-input contract:** the env/stdin grammar surfaces a parse error wrapping
   `cli.ErrMalformedInput` for a control verb missing a required argument (e.g. `cancel`/`confirm`
-  with no goalID). The control loop reports it gracefully and continues — a malformed
+  with no goalID). The control loop reports it gracefully and continues - a malformed
   control line is never silently accepted as a `MsgNewGoal`. EOF / no-more-input returns
   `ok=false`, nil error, on which the control plane drains and exits.
 - **Cancel handler body (ADR 054 §5, task 116):** a `MsgCancel` for a known goal fires
   the goal's per-goal `CancelFunc` (registered by `routeNewGoal` from a per-goal
-  `context.WithCancel`), which propagates through the actor → `Handle` → `dispatchPlan`
-  → `runtime.Run` → `Supervisor.Run` to the run-loop's `case <-ctx.Done():` arm — tearing
+  `context.WithCancel`), which propagates through the actor -> `Handle` -> `dispatchPlan`
+  -> `runtime.Run` -> `Supervisor.Run` to the run-loop's `case <-ctx.Done():` arm - tearing
   down ONLY that goal's in-flight workers (siblings' contexts are independent; no blast
   radius). The handler then sets the goal `Cancelled`, consumes its plan from the
   `PlanStore` under the same delete path `Resume` uses (so a racing approval cannot
@@ -641,55 +641,89 @@ type MessageSource interface {
   surfaced in the sub-goal outcome with the leaked box ID and "operator attention
   required" language so the operator sees the unambiguous leak (not swallowed); the
   wall-clock timeout remains the backstop.
-- **Stability:** governed by ADR 054 §2 and tasks 113–116. The status/info handler
-  bodies land in tasks 114/115; the cancel-teardown body is task 116.
+- **Stability:** governed by ADR 054 §2 and tasks 113-116, 190.
 
 ### Interface: `supervisor.Reporter`
 
 ```go
-// In internal/supervisor — symmetric outbound counterpart to GoalSource.
-// Reporter is the seam for sending a message back to the human over the channel
-// (approval solicitation, result summary). text is rendered at the channel edge.
+// In internal/supervisor - symmetric outbound counterpart to GoalSource.
 type Reporter interface {
     Report(ctx context.Context, text string) error
 }
+
+func WithGoalID(ctx context.Context, goalID string) context.Context
+func GoalIDFromContext(ctx context.Context) string
 ```
 
-- **Implementors:** `*telegram.ReplyAdapter` (Telegram outbound concrete); `*telegram.FakeReporter` (in-memory test double for orchestrator L2 tests).
-- **Consumers:** `*orchestrator.Orchestrator` (task 081) for REQ-081-02 (solicit approval over `renderApprovalRequest`) and REQ-081-04 (report the rendered `PlanResult` summary).
-- **Package:** `internal/supervisor` — symmetric outbound counterpart to `supervisor.GoalSource` (the inbound seam). The pure-stdlib signature (`context.Context`, `string`, `error`) ensures that adding this interface adds no import to `internal/supervisor`, preserving F-003 / F-007 (enforced by `make fitness-supervisor-isolation` and `make fitness-envelope-isolation`).
-- **Stability:** governed by ADR 046 §2 and task 098.
-- **Required behavior:** `Report` sends `text` over the channel via an encrypted+signed envelope (ADR 045). The concrete implementation must never log or expose the bot token, private key material, or the plaintext on the wire. The fake captures reported strings in order via `Reported()` for test assertions.
+- **Implementors:** `*telegram.ReplyAdapter` (Telegram `envelope` mode); `*telegram.PlaintextReporter` (Telegram `allowlist`, `pairing`, and `open` modes, task 190); `cli.logReporter` (default stdout fallback); `*telegram.FakeReporter` (in-memory test double).
+- **Consumers:** `*orchestrator.Orchestrator`, `cli.newTransportDispatch`, `cli.reporterStatusWriter`, `cli.newStatusHandler`, and `cli.runControlLoop` (all wired to the single resolved `Reporter` ahead of `orchestrator.New` in `assembleOrchestrate`, task 190). Goal-scoped reports attach `supervisor.WithGoalID(ctx, goalID)` so outbound channel adapters can route per-goal replies and record prompt message IDs without parsing prose heuristics.
+- **Package:** `internal/supervisor` - pure-stdlib signature (`context.Context`, `string`, `error`) preserving F-003 / F-007.
+- **Stability:** governed by ADR 046 §2, ADR 067, and tasks 098, 190.
+- **Required behavior:** `Report` delivers `text` over the active outbound channel (`envelope`-sealed in `ReplyAdapter`; UTF-8 rune-chunked plaintext in `PlaintextReporter`), never logging or exposing `botToken` or private key material.
 
-### Concrete outbound adapter: `telegram.ReplyAdapter`
+### Concrete outbound adapters: `telegram.ReplyAdapter`, `telegram.PlaintextReporter`, and `telegram.GoalCache`
 
 ```go
+const (
+    DefaultPollTimeoutSeconds  = 30
+    DefaultHTTPClientTimeout   = 45 * time.Second
+    DefaultMaxGoalCacheEntries = 4096
+    MaxTelegramMessageRunes    = 4096
+)
+
+type GoalCache struct { /* unexported */ }
+func NewGoalCache(maxEntries int) *GoalCache
+func (c *GoalCache) PutMessage(chatID, msgID int64, goalID string)
+func (c *GoalCache) LookupGoal(chatID, msgID int64) (string, bool)
+func (c *GoalCache) BindGoalChat(goalID, chatID string)
+func (c *GoalCache) RecordInboundChat(chatID string)
+func (c *GoalCache) ChatForGoal(goalID string) (string, bool)
+func (c *GoalCache) LastChatID() string
+func (c *GoalCache) Len() int
+
 type ReplyConfig struct {
     BotToken   string
     BaseURL    string
     ChatID     string
     HTTPClient *http.Client
-    OrchEdPriv ed25519.PrivateKey // orchestrator's Ed25519 priv — signs the envelope
-    OrchXPriv  [32]byte           // orchestrator's X25519 priv — sender key for Seal
-    OpXPub     [32]byte           // operator's X25519 pub — recipient key for Seal
+    OrchEdPriv ed25519.PrivateKey // orchestrator's Ed25519 priv - signs the envelope
+    OrchXPriv  [32]byte           // orchestrator's X25519 priv - sender key for Seal
+    OpXPub     [32]byte           // operator's X25519 pub - recipient key for Seal
+    GoalCache  *GoalCache
     Logger     *slog.Logger
 }
 
 func NewReplyAdapter(cfg ReplyConfig) *ReplyAdapter
 func (r *ReplyAdapter) Report(ctx context.Context, text string) error
+
+type PlaintextReporterConfig struct {
+    BotToken      string
+    BaseURL       string
+    DefaultChatID string
+    HTTPClient    *http.Client
+    GoalCache     *GoalCache
+    MaxChunkRunes int
+    Logger        *slog.Logger
+}
+
+func ChunkPlaintext(text string, maxRunes int) []string
+func NewPlaintextReporter(cfg PlaintextReporterConfig) *PlaintextReporter
+func (r *PlaintextReporter) Report(ctx context.Context, text string) error
 ```
 
-- **Outbound call:** `POST <BaseURL>/bot<BotToken>/sendMessage` with JSON body `{"chat_id":"<ChatID>","text":"<sealed-envelope-JSON>"}`.
-- **Envelope shape:** the sealed+signed `envelope.Envelope` appears as the `text` field of the `sendMessage` body. The plaintext never appears on the wire.
-- **Key roles (outbound, orchestrator → operator — the mirror of inbound):**
-  | Role | Inbound (operator → orchestrator) | Outbound reply (orchestrator → operator) |
-  |------|-----------------------------------|------------------------------------------|
+- **Outbound calls:**
+  - `ReplyAdapter` (`envelope` mode): `POST <BaseURL>/bot<BotToken>/sendMessage` with JSON body `{"chat_id":"<ChatID>","text":"<sealed-envelope-JSON>"}` (preferring the goal's originating `chat_id` from `GoalCache` when bound, else `ChatID`). Plaintext never appears on the wire.
+  - `PlaintextReporter` (`allowlist`, `pairing`, `open` modes): resolves the goal's originating `chat_id` from `GoalCache` (falling back to `DefaultChatID`, then `LastChatID()`), splits `text` via `ChunkPlaintext` into valid UTF-8 chunks of `<= 4096` Unicode code points without splitting multi-byte runes (preserving lossless concatenation), and POSTs each chunk in order to `/sendMessage`.
+  - Both adapters parse `result.message_id` from `/sendMessage` responses and record `(chatID, result.message_id) -> goalID` in `GoalCache` so operator replies to bot prompts thread the active `GoalID`.
+- **Key roles (`ReplyAdapter`, orchestrator -> operator):**
+  | Role | Inbound (operator -> orchestrator) | Outbound reply (orchestrator -> operator) |
+  |------|------------------------------------|-------------------------------------------|
   | Ed25519 signer | operator signs | **orchestrator signs** (`OrchEdPriv`) |
   | Ed25519 verifier | adapter trusts operator pub | operator trusts **orchestrator pub** |
   | X25519 sender | operator priv | **orchestrator priv** (`OrchXPriv`) |
   | X25519 recipient | orchestrator pub | **operator pub** (`OpXPub`) |
-- **Round-trip invariant (TC-098-03):** the emitted envelope is accepted by `envelope.VerifyAndOpen(env, orchEdPub, cache, opXPriv, orchXPub)` and recovers the exact reported text byte-for-byte.
-- **Security invariants:** bot token and private key bytes (hex/base64) never appear in logs; no plaintext on the wire; `Report` uses `context.Context` to honour caller cancellation.
+- **Round-trip invariant (TC-098-03):** `ReplyAdapter`'s emitted envelope is accepted by `envelope.VerifyAndOpen(env, orchEdPub, cache, opXPriv, orchXPub)` and recovers the exact reported text byte-for-byte.
+- **Security invariants:** `BotToken` (and URL-encoded variants) is scrubbed to `[REDACTED]` across all returned and logged errors (preserving `errors.Is` sentinels); private key bytes never appear in logs; `Report` honors `ctx` cancellation.
 
 ### In-memory fake: `telegram.FakeReporter`
 
@@ -1649,8 +1683,8 @@ func (r ToolCallReview) Release() (ToolCallCandidate, bool)
 - **Implementors:** `internal/ingestion.Broker`; fake guards in tests; the task 025 armor adapter implements `Guard`.
 - **Concrete adapter:** `armor.Guard` implements this interface by invoking an external armor-compatible runner.
 - **Consumers:** inside-the-box agent loop and executor-facing harness code when web-ingestion or tool-call events are exposed.
-- **Stability:** governed by ADR 024 and `docs/tasks/test-specs/024-ingestion-tool-call-boundary-test-spec.md`.
-- **Required behavior:** content candidates validate source URI, media type, content bytes, retrieval metadata, provenance, and stable correlation ID before executor context. Tool-call candidates validate tool name, JSON arguments, optional target URI, provenance, and stable correlation ID before execution. The broker invokes the configured guard and releases a candidate only for a valid `allow` decision matching the candidate kind and ID. Guard error, timeout, unavailable guard, malformed result, and explicit `block` or `quarantine` decisions never release the candidate.
+- **Stability:** governed by ADR 024, `docs/tasks/test-specs/024-ingestion-tool-call-boundary-test-spec.md`, and task 190.
+- **Required behavior:** content candidates validate optional `SourceURI` (empty `SourceURI` denotes direct user input such as Telegram channel text routed to `armor check input --json`; non-empty `SourceURI` must use `http` or `https`), media type, content bytes, retrieval metadata, provenance, and stable correlation ID before executor context. `executorharness.HandleWebContent` enforces non-blank `SourceURI` (`ErrBlankSourceURI`) for web content events. Tool-call candidates validate tool name, JSON arguments, optional target URI, provenance, and stable correlation ID before execution. The broker invokes the configured guard and releases a candidate only for a valid `allow` decision matching the candidate kind and ID. Guard error, timeout, unavailable guard, malformed result, and explicit `block` or `quarantine` decisions never release the candidate.
 
 ### Interface: executor ingestion harness
 
@@ -1677,7 +1711,7 @@ func (r ToolCallRelease) Arguments() (json.RawMessage, error)
 - **Implementors:** `internal/executorharness.Harness`; tests provide fake guards, trace recorders, continuations, and tool executors.
 - **Consumers:** inside-the-box executor-facing wiring that receives web content or tool-call requests before executor context/tool execution.
 - **Stability:** governed by ADR 024, `docs/tasks/test-specs/027-executor-ingestion-tool-harness-test-spec.md`, and `docs/tasks/test-specs/026-armor-ingestion-wiring-test-spec.md`.
-- **Required behavior:** each web-content event is converted to an `ingestion.ContentCandidate` before continuation, and each tool-call event is converted to an `ingestion.ToolCallCandidate` before execution. The harness calls the broker before any continuation/executor callback. Only matching `allow` decisions produce valid opaque release values. Invalid event inputs, fail-closed broker outcomes, nil callbacks, and externally constructed release values do not reach executor use. `NewArmorGuarded` wires the harness to `armor.NewGuard` and `ingestion.NewBroker` so armor `block`, `quarantine`, allow-with-findings, unavailable, or timeout results do not reach executor use.
+- **Required behavior:** each web-content event requires a non-blank `http`/`https` `SourceURI` and is converted to an `ingestion.ContentCandidate` before continuation, and each tool-call event is converted to an `ingestion.ToolCallCandidate` before execution. The harness calls the broker before any continuation/executor callback. Only matching `allow` decisions produce valid opaque release values. Invalid event inputs, fail-closed broker outcomes, nil callbacks, and externally constructed release values do not reach executor use. `NewArmorGuarded` wires the harness to `armor.NewGuard` and `ingestion.NewBroker` so armor `block`, `quarantine`, allow-with-findings, unavailable, or timeout results do not reach executor use.
 
 ### Interface: armor guard adapter
 
@@ -1692,9 +1726,10 @@ type ProcessRunner struct {
 }
 
 type Config struct {
-	Runner  Runner
-	Command []string
-	Timeout time.Duration
+	Runner         Runner
+	Command        []string
+	SubcommandMode bool
+	Timeout        time.Duration
 }
 
 func NewGuard(Config) Guard
@@ -1706,9 +1741,9 @@ func (g Guard) DecideToolCall(context.Context, ingestion.ToolCallCandidate) (ing
 ```
 
 - **Implementors:** `armor.Guard`; `armor.ProcessRunner`; test fakes implementing `armor.Runner`.
-- **Consumers:** ingestion broker configuration and future executor-facing wiring.
-- **Stability:** governed by ADR 024, `docs/tasks/test-specs/025-armor-guard-adapter-test-spec.md`, and task 180.
-- **Required behavior:** the adapter sends candidate data through an external invocation seam as JSON-compatible `armor.Request` or real `armor` CLI subcommands, consumes `armor.Response`, and returns `ingestion.Decision`. When `ProcessRunner.Command` has length 1 and basename `armor` (or `SubcommandMode` is enabled), `ProcessRunner` passes real CLI subcommands (`check input --json` for inbound content, `check fetched --url <uri> --json` for web content, or `check tool --tool-name <name> --json` for tool calls) with raw content or tool arguments on stdin. For custom test scripts, `ProcessRunner` pipes bare `armor.Request` JSON to stdin. In either mode, exit code 100 with valid JSON stdout is treated as a valid policy block rather than an execution crash. `ParseResponse` and `mapResponse` support both legacy `{"decision": "allow"|"block"|"quarantine"}` and real `armor` CLI `{"verdict": "pass"|"advisory"|"block"|"error", "signal_id": ..., "message": ...}` shapes (`"pass"` and `"advisory"` map to `allow`; `"block"` maps to `block` with `signal_id`/`message` preserved as findings and reason; `"error"` or unknown verdicts fail closed). Missing command, runner error, context timeout, non-zero process exit (other than 100 with valid block JSON), malformed JSON, and explicit armor error responses map to fail-closed `block` decisions without returning adapter errors.
+- **Consumers:** ingestion broker configuration, Telegram inbound `ContentGuard`, and executor-facing wiring.
+- **Stability:** governed by ADR 024, `docs/tasks/test-specs/025-armor-guard-adapter-test-spec.md`, and tasks 180, 190.
+- **Required behavior:** the adapter sends candidate data through an external invocation seam as JSON-compatible `armor.Request` or real `armor` CLI subcommands, consumes `armor.Response`, and returns `ingestion.Decision`. When `ProcessRunner.Command` has length 1 and basename `armor` (or `Config.SubcommandMode` / `ProcessRunner.SubcommandMode` is enabled), `ProcessRunner` passes real CLI subcommands (`check input --json` when `SourceURI` is empty, `check fetched --url <uri> --json` when `SourceURI` is non-empty, or `check tool --tool-name <name> --json` for tool calls) with raw content or tool arguments on stdin. For custom test scripts, `ProcessRunner` pipes bare `armor.Request` JSON to stdin. In either mode, exit code 100 with valid JSON stdout is treated as a valid policy block rather than an execution crash. `ParseResponse` and `mapResponse` support both legacy `{"decision": "allow"|"block"|"quarantine"}` and real `armor` CLI `{"verdict": "pass"|"advisory"|"block"|"error", "signal_id": ..., "message": ...}` shapes (`"pass"` and `"advisory"` map to `allow`; `"block"` maps to `block` with `signal_id`/`message` preserved as findings and reason; `"error"` or unknown verdicts fail closed). Missing command, runner error, context timeout, non-zero process exit (other than 100 with valid block JSON), malformed JSON, and explicit armor error responses map to fail-closed `block` decisions without returning adapter errors.
 
 ### Interface: `loop.RetryingLoop`
 
