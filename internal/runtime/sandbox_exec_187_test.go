@@ -22,17 +22,21 @@ type loggedExecSandboxReq187 struct {
 		Workdir    string            `json:"workdir"`
 		Env        map[string]string `json:"env"`
 		Tier       string            `json:"tier"`
-		TimeoutSec int               `json:"timeout_sec"`
+		SecretRefs []string          `json:"secret_refs"`
+		Profile    struct {
+			Capabilities []struct {
+				Type      string   `json:"type"`
+				Allowlist []string `json:"allowlist"`
+			} `json:"capabilities"`
+			Limits struct {
+				TimeoutSec int `json:"timeout_sec"`
+			} `json:"limits"`
+		} `json:"profile"`
 	} `json:"run"`
-	Capabilities []struct {
-		Type  string `json:"type"`
-		Value string `json:"value"`
-	} `json:"capabilities"`
-	VaultWiring struct {
-		VaultSocket   string   `json:"vault_socket"`
-		SecretRefs    []string `json:"secret_refs"`
-		InjectionMode string   `json:"injection_mode"`
-	} `json:"vault_wiring"`
+	Wiring struct {
+		VaultSocket   string `json:"vault_socket"`
+		InjectionMode string `json:"injection_mode"`
+	} `json:"wiring"`
 }
 
 const recordingExecSandboxSrc187 = `package main
@@ -276,9 +280,13 @@ func readLoggedSandboxRequests187(t *testing.T, logPath string) []loggedExecSand
 }
 
 func hasOutboundCapability187(req loggedExecSandboxReq187, hostPort string) bool {
-	for _, c := range req.Capabilities {
-		if c.Type == "NetworkOutbound" && c.Value == hostPort {
-			return true
+	for _, c := range req.Run.Profile.Capabilities {
+		if c.Type == "NetConnect" {
+			for _, allowed := range c.Allowlist {
+				if allowed == hostPort {
+					return true
+				}
+			}
 		}
 	}
 	return false
@@ -358,14 +366,14 @@ func TestTC187_01_RuntimeExecutesCLIExecutorsInsideSandboxRunner(t *testing.T) {
 		if claudeReq.Run.Tier != "gvisor" {
 			t.Fatalf("TC-187-01: claude RunRequest tier = %q, want gvisor", claudeReq.Run.Tier)
 		}
-		if claudeReq.VaultWiring.VaultSocket == "" || claudeReq.VaultWiring.InjectionMode != "proxy" || len(claudeReq.VaultWiring.SecretRefs) == 0 {
-			t.Fatalf("TC-187-01: claude RunRequest VaultWiring = %+v, want active proxy socket + brokered handles", claudeReq.VaultWiring)
+		if claudeReq.Wiring.VaultSocket == "" || claudeReq.Wiring.InjectionMode != "proxy" || len(claudeReq.Run.SecretRefs) == 0 {
+			t.Fatalf("TC-187-01: claude RunRequest wiring=%+v secret_refs=%v, want active proxy socket + brokered handles", claudeReq.Wiring, claudeReq.Run.SecretRefs)
 		}
-		if claudeReq.Run.TimeoutSec != 12 {
-			t.Fatalf("TC-187-01: claude RunRequest timeout_sec = %d, want 12", claudeReq.Run.TimeoutSec)
+		if claudeReq.Run.Profile.Limits.TimeoutSec != 12 {
+			t.Fatalf("TC-187-01: claude RunRequest timeout_sec = %d, want 12", claudeReq.Run.Profile.Limits.TimeoutSec)
 		}
 		if !hasOutboundCapability187(*claudeReq, "api.anthropic.com:443") || !hasOutboundCapability187(*claudeReq, "api.github.com:443") {
-			t.Fatalf("TC-187-01: claude RunRequest capabilities missing egress allowlist: %+v", claudeReq.Capabilities)
+			t.Fatalf("TC-187-01: claude RunRequest capabilities missing egress allowlist: %+v", claudeReq.Run.Profile.Capabilities)
 		}
 	})
 
@@ -432,14 +440,14 @@ func TestTC187_01_RuntimeExecutesCLIExecutorsInsideSandboxRunner(t *testing.T) {
 		if agyReq.Run.Tier != "gvisor" {
 			t.Fatalf("TC-187-01: agy RunRequest tier = %q, want gvisor", agyReq.Run.Tier)
 		}
-		if agyReq.VaultWiring.VaultSocket == "" || agyReq.VaultWiring.InjectionMode != "proxy" || len(agyReq.VaultWiring.SecretRefs) == 0 {
-			t.Fatalf("TC-187-01: agy RunRequest VaultWiring = %+v, want active proxy socket + brokered handles", agyReq.VaultWiring)
+		if agyReq.Wiring.VaultSocket == "" || agyReq.Wiring.InjectionMode != "proxy" || len(agyReq.Run.SecretRefs) == 0 {
+			t.Fatalf("TC-187-01: agy RunRequest wiring=%+v secret_refs=%v, want active proxy socket + brokered handles", agyReq.Wiring, agyReq.Run.SecretRefs)
 		}
-		if agyReq.Run.TimeoutSec != 15 {
-			t.Fatalf("TC-187-01: agy RunRequest timeout_sec = %d, want 15", agyReq.Run.TimeoutSec)
+		if agyReq.Run.Profile.Limits.TimeoutSec != 15 {
+			t.Fatalf("TC-187-01: agy RunRequest timeout_sec = %d, want 15", agyReq.Run.Profile.Limits.TimeoutSec)
 		}
 		if !hasOutboundCapability187(*agyReq, "generativelanguage.googleapis.com:443") || !hasOutboundCapability187(*agyReq, "api.github.com:443") {
-			t.Fatalf("TC-187-01: agy RunRequest capabilities missing egress allowlist: %+v", agyReq.Capabilities)
+			t.Fatalf("TC-187-01: agy RunRequest capabilities missing egress allowlist: %+v", agyReq.Run.Profile.Capabilities)
 		}
 	})
 }
