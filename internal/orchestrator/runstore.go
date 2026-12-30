@@ -306,40 +306,58 @@ func (o *Orchestrator) finalizeAfterApproval(ctx context.Context, goalID string)
 	}
 }
 
+type timeoutEscalation struct {
+	goalID  string
+	taskID  string
+	elapsed time.Duration
+}
+
 // SweepApprovalTimeouts scans in-flight records for pending approvals older than
 // timeout and escalates each over the Reporter exactly once (task 171). The
-// per-pending Escalated flag makes a later sweep idempotent. now is injected so the
-// sweep is testable with a fake clock. Nil runStore is a no-op.
+// per-pending Escalated flag makes a later sweep idempotent. The read-modify-write
+// executes under runStoreMu so concurrent worker attempt updates cannot be clobbered,
+// while Reporter calls execute outside the lock. now is injected so the sweep is
+// testable with a fake clock. Nil runStore is a no-op.
 func (o *Orchestrator) SweepApprovalTimeouts(ctx context.Context, now time.Time, timeout time.Duration) {
 	if o.runStore == nil {
 		return
 	}
+
+	var escalations []timeoutEscalation
+
+	o.runStoreMu.Lock()
 	records, err := o.runStore.ListInFlight()
-	if err != nil {
-		return
+	if err == nil {
+		for _, rec := range records {
+			changed := false
+			for i := range rec.Pending {
+				p := &rec.Pending[i]
+				if p.Escalated {
+					continue
+				}
+				elapsed := now.Sub(p.RequestedAt)
+				if elapsed <= timeout {
+					continue
+				}
+				p.Escalated = true
+				changed = true
+				escalations = append(escalations, timeoutEscalation{
+					goalID:  rec.GoalID,
+					taskID:  p.TaskID,
+					elapsed: elapsed,
+				})
+			}
+			if changed {
+				_ = o.runStore.Save(rec)
+			}
+		}
 	}
-	for _, rec := range records {
-		changed := false
-		for i := range rec.Pending {
-			p := &rec.Pending[i]
-			if p.Escalated {
-				continue
-			}
-			elapsed := now.Sub(p.RequestedAt)
-			if elapsed <= timeout {
-				continue
-			}
-			_ = o.reporter.Report(ctx, fmt.Sprintf(
-				"Approval timeout: goal %q task %q has awaited approval for %s, escalating to human",
-				rec.GoalID, p.TaskID, elapsed.Round(time.Second)))
-			p.Escalated = true
-			changed = true
-		}
-		if changed {
-			o.runStoreMu.Lock()
-			_ = o.runStore.Save(rec)
-			o.runStoreMu.Unlock()
-		}
+	o.runStoreMu.Unlock()
+
+	for _, esc := range escalations {
+		_ = o.reporter.Report(ctx, fmt.Sprintf(
+			"Approval timeout: goal %q task %q has awaited approval for %s, escalating to human",
+			esc.goalID, esc.taskID, esc.elapsed.Round(time.Second)))
 	}
 }
 

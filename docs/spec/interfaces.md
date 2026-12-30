@@ -1030,16 +1030,18 @@ type TamperAwarePlanStore interface {
 
 ### `internal/memoryguard` adapter
 
-Binary IPC adapter leaf for the memory-guard block (ADR 049, Task 181). The block is `package
-main` (not importable as a Go library); this package speaks its JSON IPC contract over Unix
-domain socket IPC or subprocess execution. In production, `realRunner` communicates over
-Unix domain sockets directly (if `binPath` is a socket) or lazily manages a daemon
-(`memory-guard serve --socket <path>`), falling back to per-op subprocess execution.
+Binary IPC adapter leaf for the memory-guard block (ADR 049, Tasks 181, 193). The block is `package main` (not importable as a Go library); this package speaks its JSON IPC contract over Unix domain socket IPC or subprocess execution. In production, `realRunner` communicates over Unix domain sockets directly (if `binPath` is a socket) or lazily manages a process-grouped daemon (`memory-guard serve --socket <path>` with persistent storage under `AGENT_BUILDER_PLAN_STORE_DIR` / `DurableStore` `dir`), reaping exited children via `cmd.Wait()`, enforcing per-call Unix-socket deadlines (`DefaultSocketTimeout = 10s`), and terminating the daemon process group and `/tmp/mg-sock-*` socket directory deterministically on `Close()`.
 
 ```go
-const EnvVarMemoryGuardBin = "AGENT_BUILDER_MEMORY_GUARD_BIN"
+const (
+    EnvVarMemoryGuardBin   = "AGENT_BUILDER_MEMORY_GUARD_BIN"
+    EnvMemoryGuardStoreDir = "MEMORY_GUARD_STORE_DIR"
+    DefaultSocketTimeout   = 10 * time.Second
+    DefaultCompactThreshold = 256
+)
 
 var ErrWriteGateDenied error // allow=false from validate_write, or quarantine/block status
+var ErrWriteDenied     error // alias for ErrWriteGateDenied
 var ErrTamperDetected  error // confirmed=false OR residue_detected=true from verify_delete
 var ErrReadGateDenied  error // allow=false from validate_read, or explicit empty content_redacted
 
@@ -1057,7 +1059,14 @@ type ExecRunner interface {
 
 type Client struct { /* unexported */ }
 func NewClient(binPath string) *Client
+func NewClientWithStoreDir(binPath, storeDir string) *Client
 func NewClientWithRunner(binPath string, runner ExecRunner) *Client
+func (c *Client) BinPath() string
+func (c *Client) SetStoreDir(dir string)
+func (c *Client) WithStoreDir(dir string) *Client
+func (c *Client) SetSocketTimeout(d time.Duration)
+func (c *Client) WithSocketTimeout(d time.Duration) *Client
+func (c *Client) Close() error
 func (c *Client) ValidateWrite(entry, identity string) (storedID string, err error)
 func (c *Client) VerifyDelete(storedID string) error
 func (c *Client) ValidateRead(query, identity string) (contentRedacted string, flags []string, err error)
@@ -1069,49 +1078,52 @@ func (s *MemoryGuardStore[P]) Get(key string) (P, bool)
 func (s *MemoryGuardStore[P]) Delete(key string) error // returns ErrTamperDetected on tamper
 func (s *MemoryGuardStore[P]) StoredID(key string) (string, bool)
 
-// DurableStore[P] (ADR 065, task 172): a memory-guard-gated, CRASH-SAFE sibling of
-// MemoryGuardStore. Unlike MemoryGuardStore (in-process, no read gate), every write
-// is durably persisted and every read is gated. It reimplements internal/runstore's
-// crash-safe journal locally (append-only fsync'd JSONL + temp+rename snapshot),
-// because internal/memoryguard must stay a stdlib-only leaf (F-012) and cannot import
-// internal/runstore.
+// DurableStore[P] (ADR 065, tasks 172, 193): a memory-guard-gated, crash-safe sibling of
+// MemoryGuardStore. Every write serializes ValidateWrite and fsync'd journal append under
+// lock, every read queries an exact scoped key token and honors redacted content, Delete
+// verifies deletion before erasing StoredID on transient transport errors, and journal
+// mutations auto-compact past DefaultCompactThreshold with parent-directory Sync().
 type DurableStore[P any] struct { /* unexported */ }
 func NewDurableStore[P any](client *Client, identity, dir string) (*DurableStore[P], error)
-func (s *DurableStore[P]) Put(key string, value P) error          // ValidateWrite gated + durable; ErrWriteGateDenied writes nothing
-func (s *DurableStore[P]) Get(key string) (P, bool, error)        // ValidateRead gated; ErrReadGateDenied returns zero, never the cached value; an unknown key skips the gate
-func (s *DurableStore[P]) Delete(key string) error               // VerifyDelete; durable tombstone; drops the entry even on ErrTamperDetected
-func (s *DurableStore[P]) StoredID(key string) (string, bool)     // the memory-guard stored_id handle for key (used by MemoryGuardPlanStore, task 173)
-func (s *DurableStore[P]) Compact() error                        // atomic snapshot + journal truncate
+func (s *DurableStore[P]) SetCompactThreshold(n int)
+func (s *DurableStore[P]) WithCompactThreshold(n int) *DurableStore[P]
+func (s *DurableStore[P]) Put(key string, value P) error          // serialized ValidateWrite + durable journal append; ErrWriteGateDenied writes nothing
+func (s *DurableStore[P]) Get(key string) (P, bool, error)        // ValidateRead gated with exact key token + redacted content; unknown key skips gate
+func (s *DurableStore[P]) Delete(key string) error               // VerifyDelete before tombstone; preserves StoredID on transport error; evicts on ErrTamperDetected
+func (s *DurableStore[P]) StoredID(key string) (string, bool)     // the memory-guard stored_id handle for key
+func (s *DurableStore[P]) Compact() error                        // atomic snapshot + parent-dir Sync() + journal truncate
+func (s *DurableStore[P]) Close() error                          // closes underlying Client daemon and socket resources
 ```
 
-The orchestrator's `MemoryGuardPlanStore` is backed by `DurableStore[Plan]` since task 173: `NewMemoryGuardPlanStore(binPath, identity, dir string) (*MemoryGuardPlanStore, error)` and `NewMemoryGuardPlanStoreWithRunner(...)` now take a durable `dir` and return an error; `NewPlanStoreFromEnv(logFn) (PlanStore, error)` resolves `AGENT_BUILDER_PLAN_STORE_DIR`; `PlanStore.Get` is now read-gated (a denial returns "not found", never the plan).
+The orchestrator's `MemoryGuardPlanStore` is backed by `DurableStore[Plan]` (tasks 173, 193) and implements `io.Closer` (`Close() error`), wired into `assembleOrchestrate`'s `cleanup` closure so background `memory-guard serve` daemons and socket directories are torn down on normal exit and on every assembly error return.
 
-**In `internal/orchestrator`** (not in `internal/memoryguard` — leaf isolation):
+**In `internal/orchestrator`** (not in `internal/memoryguard`, preserving leaf isolation):
 
 ```go
-// MemoryGuardPlanStore wraps MemoryGuardStore[Plan] and implements PlanStore +
-// TamperAwarePlanStore. Lives in internal/orchestrator so the leaf never imports it.
+// MemoryGuardPlanStore wraps DurableStore[Plan] and implements PlanStore,
+// TamperAwarePlanStore, and io.Closer. Lives in internal/orchestrator so the leaf never imports it.
 type MemoryGuardPlanStore struct { /* unexported */ }
-func NewMemoryGuardPlanStore(binPath, identity string) *MemoryGuardPlanStore
-func NewMemoryGuardPlanStoreWithRunner(binPath, identity string, runner memoryguard.ExecRunner) *MemoryGuardPlanStore
+func NewMemoryGuardPlanStore(binPath, identity, dir string) (*MemoryGuardPlanStore, error)
+func NewMemoryGuardPlanStoreWithRunner(binPath, identity, dir string, runner memoryguard.ExecRunner) (*MemoryGuardPlanStore, error)
 func (s *MemoryGuardPlanStore) TryPut(plan Plan) error
 func (s *MemoryGuardPlanStore) TryDelete(goalID string) error
 func (s *MemoryGuardPlanStore) StoredID(goalID string) (string, bool)
+func (s *MemoryGuardPlanStore) Close() error
 
-// NewPlanStoreFromEnv reads AGENT_BUILDER_MEMORY_GUARD_BIN. Set → MemoryGuardPlanStore;
-// unset → MemoryPlanStore + structured warning via logFn.
+// NewPlanStoreFromEnv reads AGENT_BUILDER_MEMORY_GUARD_BIN and AGENT_BUILDER_PLAN_STORE_DIR.
+// Set -> MemoryGuardPlanStore; unset -> MemoryPlanStore + structured warning via logFn.
 type MemoryGuardLogFunc func(msg string, keysAndValues ...any)
-func NewPlanStoreFromEnv(logFn MemoryGuardLogFunc) PlanStore
+func NewPlanStoreFromEnv(logFn MemoryGuardLogFunc) (PlanStore, error)
 
 // WithAuditSink wires an audit.Sink for tamper events (ActionTamper,
 // Detail.TamperDetected=true). Optional; plan still halts on tamper when nil.
 func WithAuditSink(sink audit.Sink) Option
 ```
 
-- **IPC contract (memory-guard JSON, ADR 049):**
-  - `validate_write`: `{"op":"validate_write","entry":"<json>","identity":"<actor>"}` → `{"allow":bool,"stored_id":"…","flags":[…]}`
-  - `verify_delete`: `{"op":"verify_delete","id":"<stored_id>"}` → `{"confirmed":bool,"residue_detected":bool,"residue_summary":"…","deletion_hash":"…"}`
-  - `validate_read`: `{"op":"validate_read","query":"<query>","identity":"<actor>"}` → `{"allow":bool,"content_redacted":"…","flags":[…]}`. `ValidateRead` returns `ErrReadGateDenied` on `allow=false`, with the response's `flags` still returned alongside the error. Not yet wired into any caller (`MemoryGuardStore[P].Get` remains purely in-process); task 172 wires it.
+- **IPC contract (memory-guard JSON, ADR 049, Task 181):**
+  - `validate_write`: `{"op":"validate_write","entry":"<scoped-token>\n<json>","identity":{"spiffe_id":"...","trust_tier":"attested"}}` -> `{"allow":bool,"stored_id":"...","state":"...","flags":[...]}`
+  - `verify_delete`: `{"op":"verify_delete","id":"<stored_id>"}` -> `{"confirmed":bool,"residue_detected":bool,"residue_summary":"...","deletion_hash":"..."}`
+  - `validate_read`: `{"op":"validate_read","query":"<scoped-token>","identity":{"spiffe_id":"...","trust_tier":"attested"}}` -> `{"allow":bool,"content_redacted":"...","flags":[...]}`. `ValidateRead` returns `ErrReadGateDenied` on `allow=false` or explicit empty `content_redacted`, with the response's `flags` still returned alongside the error.
 - **Leaf isolation (F-012):** `internal/memoryguard` imports only stdlib. Enforced by `make fitness-memoryguard-isolation`.
 - **Degraded mode (REQ-084-04):** when `AGENT_BUILDER_MEMORY_GUARD_BIN` is unset, `NewPlanStoreFromEnv` returns `MemoryPlanStore` and calls `logFn` with a structured warning naming `AGENT_BUILDER_MEMORY_GUARD_BIN` and `"memory-guard"`. No IPC, no subprocess. Existing e2e tests pass unchanged.
 - **Tamper halt (REQ-084-05):** when `VerifyDelete` returns `ErrTamperDetected`, `Resume` returns an error (plan halted, no dispatch) and emits `audit.AuditEvent{Action: ActionTamper, Detail: EventDetail{TamperDetected: true}}` through the wired `audit.Sink`.
@@ -1120,26 +1132,31 @@ func WithAuditSink(sink audit.Sink) Option
 
 ### `internal/runstore` seam (durable run journal)
 
-A stdlib-only leaf implementing the crash-safe, file-backed run journal ADR 065 commits to. It records per-goal run state (goal, plan, per-task attempt history, pending approvals, terminal status) so a crash mid-goal does not lose attempt history or pending-approval records. This task (167) builds the storage primitive only; no caller is wired yet (task 168 wires the orchestrator).
+A stdlib-only leaf implementing the crash-safe, file-backed run journal ADR 065 commits to (tasks 167, 168, 193). It records per-goal run state (goal, plan, per-task attempt history, pending approvals, terminal status) so a crash mid-goal does not lose attempt history or pending-approval records.
 
 ```go
+const DefaultCompactThreshold = 256
+
 type Store interface {
     Save(rec Record) error                         // durable, fsync'd, last-write-wins per GoalID
     Load(goalID string) (Record, bool, error)      // latest record; (Record{}, false, nil) if unknown/deleted
     ListInFlight() ([]Record, error)               // latest non-terminal records, sorted by GoalID
     Delete(goalID string) error                    // durable tombstone
-    Compact() error                                // atomic snapshot + journal truncate
+    Compact() error                                // atomic snapshot + parent-dir Sync() + journal truncate
 }
 
 func NewFileStore(dir string) (*FileStore, error) // *FileStore implements Store
+func (fs *FileStore) SetCompactThreshold(n int)
+func (fs *FileStore) WithCompactThreshold(n int) *FileStore
 ```
 
 - **On-disk layout** under `dir`:
   - `journal.jsonl`: append-only, one JSON `Record` per line, `0600`, `fsync`'d per `Save`.
-  - `snapshot.json`: a compacted `map[GoalID]Record` index, written atomically (temp file + `fsync` + `os.Rename`) by `Compact`, `0600`.
+  - `snapshot.json`: a compacted `map[GoalID]Record` index, written atomically (temp file + `fsync` + `os.Rename` + parent-directory `Sync()`) by `Compact`, `0600`.
+- **Deep-copy isolation (REQ-193-03):** `FileStore` deep-copies `Record` slices (`Plan`, `Attempts`, `Pending`) on `Save`, `Load`, and `ListInFlight` so caller mutations never alias `FileStore`'s internal index, and `Orchestrator.SweepApprovalTimeouts` synchronizes its read-modify-write under `runStoreMu`.
 - **Replay order:** `NewFileStore` reads `snapshot.json` first, then replays `journal.jsonl`, both last-write-wins per `GoalID`. A `Record` with `Deleted == true` is a tombstone that removes the goal and survives replay.
 - **Crash-safety (REQ-167-05):** a truncated/partial FINAL journal line (a crash mid-append, no trailing newline) is tolerated and silently dropped; a malformed line anywhere earlier is a fail-loud corruption error naming the file and line number, never a silent reset to empty state (mirrors `router.LoadState`'s "state file may be corrupted" convention).
-- **Atomic compaction (REQ-167-06):** `Compact` only truncates the journal AFTER the snapshot rename succeeds; a failure before the rename leaves `snapshot.json`/`journal.jsonl` byte-for-byte unchanged. The rename is performed through an unexported `renameFunc` seam (defaults to `os.Rename`) so an interrupted compact is testable without a real process kill.
+- **Atomic and automatic compaction (REQ-167-06, REQ-193-03):** `Compact` only truncates the journal AFTER the snapshot rename and parent-directory `Sync()` succeed; a failure before the rename leaves `snapshot.json`/`journal.jsonl` byte-for-byte unchanged. `FileStore` automatically runs compaction once journal operations reach `compactThreshold` (default `DefaultCompactThreshold = 256`, configurable via `SetCompactThreshold`).
 - **Terminal statuses:** `StatusCompleted` and `StatusFailed` are excluded from `ListInFlight`; `StatusPending`/`StatusRunning`/`StatusAwaitingApproval`/`StatusNeedsHuman` are in-flight.
 - **Leaf isolation (F-015):** `internal/runstore` imports only stdlib. Enforced by `make fitness-runstore-isolation`.
 

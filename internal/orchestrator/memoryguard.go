@@ -36,9 +36,10 @@ type MemoryGuardPlanStore struct {
 // returns an error when the durable store cannot rebuild from a malformed on-disk
 // state (fail loud, not silent degradation).
 func NewMemoryGuardPlanStore(binPath, identity, dir string) (*MemoryGuardPlanStore, error) {
-	client := memoryguard.NewClient(binPath)
+	client := memoryguard.NewClientWithStoreDir(binPath, dir)
 	inner, err := memoryguard.NewDurableStore[Plan](client, identity, dir)
 	if err != nil {
+		_ = client.Close()
 		return nil, fmt.Errorf("orchestrator: durable plan store: %w", err)
 	}
 	return &MemoryGuardPlanStore{inner: inner}, nil
@@ -50,6 +51,7 @@ func NewMemoryGuardPlanStoreWithRunner(binPath, identity, dir string, runner mem
 	client := memoryguard.NewClientWithRunner(binPath, runner)
 	inner, err := memoryguard.NewDurableStore[Plan](client, identity, dir)
 	if err != nil {
+		_ = client.Close()
 		return nil, fmt.Errorf("orchestrator: durable plan store: %w", err)
 	}
 	return &MemoryGuardPlanStore{inner: inner}, nil
@@ -84,7 +86,7 @@ func (s *MemoryGuardPlanStore) Get(goalID string) (Plan, bool) {
 // Delete removes the plan for goalID after calling verify_delete. It returns
 // memoryguard.ErrTamperDetected (wrapped) when the block reports tamper.
 // IMPORTANT: MemoryGuardPlanStore.Delete is the only PlanStore implementation that
-// returns an error — the orchestrator's Resume method checks for this error and
+// returns an error - the orchestrator's Resume method checks for this error and
 // halts the plan, emitting a tamper audit event.
 func (s *MemoryGuardPlanStore) Delete(goalID string) {
 	// NOTE: Delete on PlanStore is void (matches MemoryPlanStore). The tamper
@@ -102,6 +104,15 @@ func (s *MemoryGuardPlanStore) TryDelete(goalID string) error {
 // StoredID returns the memory-guard stored_id for the given goalID (used in tests).
 func (s *MemoryGuardPlanStore) StoredID(goalID string) (string, bool) {
 	return s.inner.StoredID(goalID)
+}
+
+// Close releases any background memory-guard daemon process and socket directory
+// held by the underlying DurableStore.
+func (s *MemoryGuardPlanStore) Close() error {
+	if s == nil || s.inner == nil {
+		return nil
+	}
+	return s.inner.Close()
 }
 
 // Compile-time assertion: MemoryGuardPlanStore must satisfy the PlanStore interface.

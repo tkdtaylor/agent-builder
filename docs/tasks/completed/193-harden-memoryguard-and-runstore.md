@@ -2,7 +2,7 @@
 
 **Project:** agent-builder
 **Created:** 2026-12-30
-**Status:** ready
+**Status:** completed
 **Model tier:** balanced
 
 ## Goal
@@ -44,10 +44,10 @@ Stop `memory-guard serve` daemon and temp-socket leaks on CLI exit, persist `mem
 
 ## Acceptance criteria
 
-- [ ] [REQ-193-01] TC-193-01/02: `memory-guard` daemon exits cleanly on `cleanup()`, reaps exited children, bounds socket hangs, and preserves `PlanStore` `Get`/`TryDelete` across daemon restarts.
-- [ ] [REQ-193-02] TC-193-03: Concurrent `DurableStore.Put` stays consistent with `memory-guard` state and transient `VerifyDelete` errors do not destroy `StoredID`.
-- [ ] [REQ-193-03] TC-193-04/05: `FileStore` deep-copies `Record` slices (race-free under `SweepApprovalTimeouts`) and both stores auto-compact.
-- [ ] [REQ-193-04] TC-193-06: `F-012`, `F-015`, `-race` tests, and `make check` pass.
+- [x] [REQ-193-01] TC-193-01/02: `memory-guard` daemon exits cleanly on `cleanup()`, reaps exited children, bounds socket hangs, and preserves `PlanStore` `Get`/`TryDelete` across daemon restarts.
+- [x] [REQ-193-02] TC-193-03: Concurrent `DurableStore.Put` stays consistent with `memory-guard` state and transient `VerifyDelete` errors do not destroy `StoredID`.
+- [x] [REQ-193-03] TC-193-04/05: `FileStore` deep-copies `Record` slices (race-free under `SweepApprovalTimeouts`) and both stores auto-compact.
+- [x] [REQ-193-04] TC-193-06: `F-012`, `F-015`, `-race` tests, and `make check` pass.
 
 ## Verification plan
 
