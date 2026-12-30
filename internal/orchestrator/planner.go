@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"context"
 	"strings"
 
 	"github.com/tkdtaylor/agent-builder/internal/skill"
@@ -16,11 +17,11 @@ import (
 //
 //	<recipe-name>: <spec text>
 //
-// A line with no "<recipe>:" prefix uses the default recipe (DefaultRecipeName)
-// with the whole line as the spec. Lines beginning with '#' are comments and are
-// ignored, as are blank lines. If the goal text contains no parseable sub-goal
-// line (e.g. a single free-form sentence), the whole goal text collapses into a
-// single sub-goal on the default recipe.
+// A line with no "<recipe>:" prefix uses skill selection with DefaultRecipeName
+// as fallback. Lines beginning with '#' are comments and are ignored, as are
+// blank lines. Any trailing "Additional information:" fold section produced by
+// FoldGoalText is stripped before line decomposition so folded bullets do not
+// become separate sub-goals, and is appended onto every emitted SubGoal.Task.Spec.
 type StructuredPlanner struct {
 	// DefaultRecipe is the recipe a sub-goal uses when its line names no recipe.
 	// Empty means DefaultRecipeName.
@@ -39,6 +40,9 @@ type StructuredPlanner struct {
 	Skills map[string]skill.Manifest
 }
 
+// Compile-time assertion: *StructuredPlanner satisfies ContextPlanner.
+var _ ContextPlanner = (*StructuredPlanner)(nil)
+
 // NewStructuredPlanner constructs a StructuredPlanner with the given known recipe
 // names. Passing no names disables the known-recipe guard (any "<token>:" prefix
 // is treated as a recipe selector).
@@ -54,6 +58,14 @@ func NewStructuredPlanner(knownRecipes ...string) *StructuredPlanner {
 		DefaultRecipe: DefaultRecipeName,
 		KnownRecipes:  known,
 	}
+}
+
+// PlanContext decomposes the goal while honoring caller context cancellation.
+func (p *StructuredPlanner) PlanContext(ctx context.Context, goal supervisor.Task) (Plan, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return Plan{}, ctx.Err()
+	}
+	return p.Plan(goal)
 }
 
 // Plan decomposes the goal into an ordered plan (ADR 046 §1). It never calls a
@@ -76,28 +88,27 @@ func (p *StructuredPlanner) Plan(goal supervisor.Task) (Plan, error) {
 		GoalID: goal.ID,
 	}
 
-	lines := strings.Split(goal.Spec, "\n")
+	headerLines, foldSuffix := splitFoldedGoalSpec(goal.Spec)
 	idx := 0
-	for _, raw := range lines {
+	for _, raw := range headerLines {
 		line := strings.TrimSpace(raw)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
-		}
-		if line == "Additional information:" || strings.HasPrefix(line, "Additional information:") {
-			break
 		}
 
 		recipeName, spec, explicit := p.splitLine(line)
 		if !explicit {
 			// No explicit "<recipe>:" prefix: the recipe is chosen by routing the
 			// goal/line text through the skill registry (ADR 066 / task 177),
-			// with defRecipe as the fallback. This replaces the old direct
-			// defRecipe assignment.
+			// with defRecipe as the fallback.
 			resolved, err := resolveRecipeName(spec, registry, defRecipe)
 			if err != nil {
 				return Plan{}, err
 			}
 			recipeName = resolved
+		}
+		if foldSuffix != "" {
+			spec = spec + "\n\n" + foldSuffix
 		}
 		plan.SubGoals = append(plan.SubGoals, SubGoal{
 			RecipeName: recipeName,
@@ -113,10 +124,21 @@ func (p *StructuredPlanner) Plan(goal supervisor.Task) (Plan, error) {
 	// No parseable sub-goal line: collapse the whole goal into one sub-goal, its
 	// recipe resolved through the skill registry (ADR 046 §1 + ADR 066).
 	if len(plan.SubGoals) == 0 {
-		spec := strings.TrimSpace(goal.Spec)
-		resolved, err := resolveRecipeName(spec, registry, defRecipe)
+		headerText := strings.TrimSpace(strings.Join(headerLines, "\n"))
+		resolveInput := headerText
+		if resolveInput == "" {
+			resolveInput = strings.TrimSpace(goal.Spec)
+		}
+		resolved, err := resolveRecipeName(resolveInput, registry, defRecipe)
 		if err != nil {
 			return Plan{}, err
+		}
+		spec := headerText
+		switch {
+		case spec == "":
+			spec = strings.TrimSpace(goal.Spec)
+		case foldSuffix != "":
+			spec = spec + "\n\n" + foldSuffix
 		}
 		plan.SubGoals = append(plan.SubGoals, SubGoal{
 			RecipeName: resolved,
@@ -129,6 +151,20 @@ func (p *StructuredPlanner) Plan(goal supervisor.Task) (Plan, error) {
 	}
 
 	return plan, nil
+}
+
+// splitFoldedGoalSpec splits spec at the first "Additional information:" header
+// line produced by FoldGoalText, returning the header lines to decompose and the
+// trimmed folded block to re-attach to each emitted sub-goal spec.
+func splitFoldedGoalSpec(spec string) (headerLines []string, foldSuffix string) {
+	lines := strings.Split(spec, "\n")
+	for i, raw := range lines {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "Additional information:" || strings.HasPrefix(trimmed, "Additional information:") {
+			return lines[:i], strings.TrimSpace(strings.Join(lines[i:], "\n"))
+		}
+	}
+	return lines, ""
 }
 
 // splitLine separates a "<recipe>: <spec>" line into a recipe name and spec text.

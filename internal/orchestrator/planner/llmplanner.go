@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/tkdtaylor/agent-builder/internal/orchestrator"
@@ -27,7 +28,7 @@ import (
 )
 
 // ExecutorResolver resolves a model for decomposition. It returns the registry
-// entry the router selected for the routing spec, never an *executor.Executor —
+// entry the router selected for the routing spec, never an *executor.Executor -
 // this is the seam that keeps internal/executor off this package's import graph
 // (REQ-100-04). *router.Router satisfies it via a thin adapter at the wiring layer.
 type ExecutorResolver interface {
@@ -36,13 +37,13 @@ type ExecutorResolver interface {
 
 // Invoker sends the decomposition prompt to the resolved model and returns the raw
 // text response. It is the narrow model-invocation seam (NOT the full
-// Executor.Run agentic loop — decomposition returns data, not a branch). The
+// Executor.Run agentic loop - decomposition returns data, not a branch). The
 // production wiring (internal/cli) adapts the router's chosen harness to this
 // function; tests supply a stub that returns canned text. The prompt always
 // carries the goal text and the recipe catalog (see buildPrompt).
 type Invoker func(ctx context.Context, entry registry.RegistryEntry, prompt string) (string, error)
 
-// ErrEmptyResponse is returned when the model returns no parseable sub-goal — an
+// ErrEmptyResponse is returned when the model returns no parseable sub-goal - an
 // empty string, whitespace, or text with no recognized "<recipe>: <spec>" line.
 // The LLMPlanner fails closed here (REQ-100-03): it never emits a zero-sub-goal
 // Plan, which the orchestrator would reject anyway, and never an empty-repo plan.
@@ -55,31 +56,30 @@ var ErrEmptyResponse = errors.New("planner: model returned no parseable sub-goal
 const defaultMinCapability = 1
 
 // LLMPlanner is the LLM-backed Planner concrete (ADR 046 §6). It satisfies
-// orchestrator.Planner: Plan resolves a model through the resolver, sends a
-// decomposition prompt via the invoker, and parses the model's structured-line
-// response into an orchestrator.Plan. It fails closed on an empty/unparseable
-// response or a resolver error (REQ-100-03) and never emits a zero-sub-goal Plan.
+// orchestrator.Planner and orchestrator.ContextPlanner: PlanContext resolves a
+// model through the resolver, sends a decomposition prompt via the invoker, and
+// parses the model's structured-line response into an orchestrator.Plan. It fails
+// closed on an empty/unparseable response or a resolver error (REQ-100-03) and
+// never emits a zero-sub-goal Plan.
 type LLMPlanner struct {
 	resolver ExecutorResolver
 	invoke   Invoker
-	// recipes is the set of recipe names the line parser treats as a "<recipe>:"
-	// prefix and that the prompt advertises to the model. It is captured at
-	// construction from recipe.ListRecipes() so the parser is closed over the
-	// catalog (a free-form "word:" that is not a known recipe is kept as spec text,
-	// mirroring StructuredPlanner's known-recipe guard).
-	recipes []string
-	// known is the set form of recipes for O(1) prefix lookup.
-	known map[string]bool
+	// KnownRecipes, when non-nil, is the set of recipe names the line parser
+	// treats as a "<recipe>:" prefix and that the prompt advertises to the model
+	// in deterministic sorted order. New populates it from recipe.ListRecipes();
+	// callers and tests may override it directly.
+	KnownRecipes map[string]bool
+	recipes      []string
 }
 
-// Compile-time assertion: LLMPlanner satisfies the same orchestrator.Planner
-// interface StructuredPlanner does (REQ-100-01 / TC-100-01).
-var _ orchestrator.Planner = (*LLMPlanner)(nil)
+// Compile-time assertion: LLMPlanner satisfies orchestrator.ContextPlanner
+// (and therefore orchestrator.Planner).
+var _ orchestrator.ContextPlanner = (*LLMPlanner)(nil)
 
 // New constructs an LLMPlanner over the given resolver and invoker. The recipe
 // catalog is read from recipe.ListRecipes() at construction (the prompt advertises
 // it and the parser uses it as the known-recipe set). A nil resolver or invoker is
-// a programmer error and panics — the seams are required.
+// a programmer error and panics - the seams are required.
 func New(resolver ExecutorResolver, invoke Invoker) *LLMPlanner {
 	if resolver == nil {
 		panic("planner.New: nil ExecutorResolver")
@@ -93,19 +93,27 @@ func New(resolver ExecutorResolver, invoke Invoker) *LLMPlanner {
 		known[n] = true
 	}
 	return &LLMPlanner{
-		resolver: resolver,
-		invoke:   invoke,
-		recipes:  names,
-		known:    known,
+		resolver:     resolver,
+		invoke:       invoke,
+		KnownRecipes: known,
+		recipes:      names,
 	}
 }
 
-// Plan decomposes the goal into an ordered plan by routing a decomposition prompt
-// through the resolved model (ADR 046 §6). It fails closed: a resolver error, an
-// invoker error, or a response yielding no valid sub-goal all return a non-nil
-// error and the zero Plan — never a partial or zero-sub-goal Plan (REQ-100-03).
+// Plan decomposes the goal using context.Background(). Callers with a live
+// context (such as Orchestrator) invoke PlanContext via ContextPlanner.
 func (p *LLMPlanner) Plan(goal supervisor.Task) (orchestrator.Plan, error) {
-	ctx := context.Background()
+	return p.PlanContext(context.Background(), goal)
+}
+
+// PlanContext decomposes the goal into an ordered plan by routing a decomposition
+// prompt through the resolved model under ctx (ADR 046 §6, ADR 067). It fails
+// closed: a resolver error, an invoker error, context cancellation, or a response
+// yielding no valid sub-goal all return a non-nil error and the zero Plan.
+func (p *LLMPlanner) PlanContext(ctx context.Context, goal supervisor.Task) (orchestrator.Plan, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 
 	entry, err := p.resolver.Resolve(ctx, router.RoutingSpec{
 		MinCapability:   defaultMinCapability,
@@ -119,6 +127,9 @@ func (p *LLMPlanner) Plan(goal supervisor.Task) (orchestrator.Plan, error) {
 	response, err := p.invoke(ctx, entry, prompt)
 	if err != nil {
 		return orchestrator.Plan{}, fmt.Errorf("planner: invoke model: %w", err)
+	}
+	if ctx.Err() != nil {
+		return orchestrator.Plan{}, fmt.Errorf("planner: invoke model: %w", ctx.Err())
 	}
 
 	subGoals, err := p.parse(goal, response)
@@ -189,16 +200,32 @@ func (p *LLMPlanner) parse(goal supervisor.Task, response string) ([]orchestrato
 	return subGoals, nil
 }
 
+// knownRecipeNames returns the configured recipe names in deterministic sorted order.
+func (p *LLMPlanner) knownRecipeNames() []string {
+	if p.KnownRecipes != nil {
+		names := make([]string, 0, len(p.KnownRecipes))
+		for name, ok := range p.KnownRecipes {
+			if ok {
+				names = append(names, name)
+			}
+		}
+		sort.Strings(names)
+		return names
+	}
+	if len(p.recipes) == 0 {
+		return nil
+	}
+	names := make([]string, len(p.recipes))
+	copy(names, p.recipes)
+	sort.Strings(names)
+	return names
+}
+
 // splitLine separates a "<recipe>: <spec>" body into a recipe name and spec text,
 // using the same tokenizer rules as orchestrator.StructuredPlanner.splitLine: a
 // recipe prefix must be a single token followed by non-empty spec text. It differs
 // in the fail-closed direction: the prefix MUST name a known recipe (ok == false
-// otherwise). Unlike StructuredPlanner — which decomposes free-form goal text and
-// collapses an unrecognized line onto the default recipe — the LLMPlanner parses a
-// MODEL response and must reject prose that names no known recipe rather than
-// silently spawning a default worker on garbage (REQ-100-03 / TC-100-03 B). When no
-// recipe catalog is registered, the prefix is accepted as-is (the parser cannot
-// validate against an empty set).
+// otherwise). When no recipe catalog is registered, the prefix is accepted as-is.
 func (p *LLMPlanner) splitLine(body string) (recipeName, spec string, ok bool) {
 	colon := strings.IndexByte(body, ':')
 	if colon <= 0 {
@@ -209,28 +236,45 @@ func (p *LLMPlanner) splitLine(body string) (recipeName, spec string, ok bool) {
 	if candidate == "" || strings.ContainsAny(candidate, " \t") || rest == "" {
 		return "", "", false
 	}
-	if len(p.known) > 0 && !p.known[candidate] {
-		return "", "", false
+	if p.KnownRecipes != nil {
+		if len(p.KnownRecipes) > 0 && !p.KnownRecipes[candidate] {
+			return "", "", false
+		}
+	} else if len(p.recipes) > 0 {
+		found := false
+		for _, r := range p.recipes {
+			if r == candidate {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return "", "", false
+		}
 	}
 	return candidate, rest, true
 }
 
-// buildPrompt assembles the decomposition prompt: the goal text plus the catalog of
-// available recipe names and the structured-line output format the parser expects.
-// Prompt engineering beyond this minimum is out of scope (task 100 Out of scope).
+// buildPrompt assembles the decomposition prompt: the goal text plus the sorted
+// catalog of available recipe names and the structured-line output format.
 func (p *LLMPlanner) buildPrompt(goalText string) string {
 	var b strings.Builder
 	b.WriteString("Decompose the following goal into an ordered list of sub-goals.\n")
 	b.WriteString("Return ONE sub-goal per line in this exact format:\n")
 	b.WriteString("  <recipe-name>: <spec text> [| target_repo=<repo> | sink=<sink>]\n")
-	b.WriteString("Use only these recipe names:\n")
-	if len(p.recipes) == 0 {
-		b.WriteString("  (none registered — use the default recipe)\n")
-	}
-	for _, r := range p.recipes {
-		b.WriteString("  - ")
-		b.WriteString(r)
-		b.WriteString("\n")
+	names := p.knownRecipeNames()
+	if len(names) == 0 {
+		b.WriteString("Use only these recipe names:\n")
+		b.WriteString("  (none registered - use the default recipe)\n")
+	} else {
+		b.WriteString("Use only these recipe names (")
+		b.WriteString(strings.Join(names, ", "))
+		b.WriteString("):\n")
+		for _, r := range names {
+			b.WriteString("  - ")
+			b.WriteString(r)
+			b.WriteString("\n")
+		}
 	}
 	b.WriteString("Goal:\n")
 	b.WriteString(goalText)

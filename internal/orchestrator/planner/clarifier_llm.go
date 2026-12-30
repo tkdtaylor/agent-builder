@@ -19,6 +19,9 @@ type LLMClarifier struct {
 	invoke   Invoker
 }
 
+// Compile-time assertion: *LLMClarifier satisfies orchestrator.ContextClarifier.
+var _ orchestrator.ContextClarifier = (*LLMClarifier)(nil)
+
 // NewLLMClarifier constructs an LLMClarifier. Resolver and invoker are required.
 func NewLLMClarifier(resolver ExecutorResolver, invoke Invoker) *LLMClarifier {
 	if resolver == nil {
@@ -33,9 +36,16 @@ func NewLLMClarifier(resolver ExecutorResolver, invoke Invoker) *LLMClarifier {
 	}
 }
 
-// Clarify delegates evaluation to the model via resolve/invoke (REQ-131-01).
+// Clarify delegates evaluation to ClarifyContext using context.Background().
 func (c *LLMClarifier) Clarify(goal supervisor.Task) (orchestrator.Clarification, error) {
-	ctx := context.Background()
+	return c.ClarifyContext(context.Background(), goal)
+}
+
+// ClarifyContext delegates evaluation to the model via resolve/invoke under ctx (REQ-131-01, REQ-191-04).
+func (c *LLMClarifier) ClarifyContext(ctx context.Context, goal supervisor.Task) (orchestrator.Clarification, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 
 	// Decompose capability floor is 1 (comprehension, same as planner)
 	entry, err := c.resolver.Resolve(ctx, router.RoutingSpec{
@@ -50,6 +60,9 @@ func (c *LLMClarifier) Clarify(goal supervisor.Task) (orchestrator.Clarification
 	response, err := c.invoke(ctx, entry, prompt)
 	if err != nil {
 		return orchestrator.Clarification{}, fmt.Errorf("llm_clarifier: invoke model: %w", err)
+	}
+	if ctx.Err() != nil {
+		return orchestrator.Clarification{}, fmt.Errorf("llm_clarifier: invoke model: %w", ctx.Err())
 	}
 
 	return c.parse(response)

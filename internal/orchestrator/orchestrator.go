@@ -167,6 +167,14 @@ type Planner interface {
 	Plan(goal supervisor.Task) (Plan, error)
 }
 
+// ContextPlanner is an optional extension of Planner that threads a
+// caller-supplied context.Context into decomposition (e.g. LLM planning).
+// Orchestrator prefers PlanContext when implemented and falls back to Plan.
+type ContextPlanner interface {
+	Planner
+	PlanContext(ctx context.Context, goal supervisor.Task) (Plan, error)
+}
+
 // PlanStore holds plan state for goals awaiting approval (ADR 046 §3). The v1
 // backend is in-memory; task 084 swaps a durable/memory-guarded backend behind
 // this same interface.
@@ -472,6 +480,36 @@ func New(planner Planner, pol PolicyClient, reporter supervisor.Reporter, base r
 	return o
 }
 
+func (o *Orchestrator) analyzeGoal(ctx context.Context, goal supervisor.Task) (GoalAnalysis, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ca, ok := o.analyzer.(ContextGoalAnalyzer); ok {
+		return ca.AnalyzeContext(ctx, goal)
+	}
+	return o.analyzer.Analyze(goal)
+}
+
+func (o *Orchestrator) clarifyGoal(ctx context.Context, goal supervisor.Task) (Clarification, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if cc, ok := o.clarifier.(ContextClarifier); ok {
+		return cc.ClarifyContext(ctx, goal)
+	}
+	return o.clarifier.Clarify(goal)
+}
+
+func (o *Orchestrator) planGoal(ctx context.Context, goal supervisor.Task) (Plan, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if cp, ok := o.planner.(ContextPlanner); ok {
+		return cp.PlanContext(ctx, goal)
+	}
+	return o.planner.Plan(goal)
+}
+
 // BeginGoal is the goal-intake entry point (conversational intake phase, ADR 056).
 // If AGENT_BUILDER_INTAKE=auto is configured, it skips clarification and calls
 // ConfirmAndPlan immediately. Otherwise, it sets StateClarifying, runs the clarifier,
@@ -480,11 +518,11 @@ func (o *Orchestrator) BeginGoal(ctx context.Context, goal supervisor.Task) erro
 	o.emitFleetEvent(audit.AuditEvent{Action: audit.ActionGoalIntake, TaskID: goal.ID, RunID: goal.ID})
 
 	// ADR 060: analyze the goal's kind before the coding-centric flow. A KindAnswer
-	// goal is answered directly (read-only single-shot inference — no clarifier,
+	// goal is answered directly (read-only single-shot inference - no clarifier,
 	// planner, policy-spawn gate, or approval, because it takes no action). When no
 	// analyzer is configured, every goal is KindCoding (pre-060 behavior).
 	if o.analyzer != nil {
-		analysis, err := o.analyzer.Analyze(goal)
+		analysis, err := o.analyzeGoal(ctx, goal)
 		if err != nil {
 			o.registry.SetState(goal.ID, StateFailed)
 			return fmt.Errorf("orchestrator: analyze goal %q: %w", goal.ID, err)
@@ -507,8 +545,7 @@ func (o *Orchestrator) BeginGoal(ctx context.Context, goal supervisor.Task) erro
 // answerGoal handles a KindAnswer goal (ADR 060): it invokes the single-shot
 // Answerer with the goal text (routed to a brain at the capability floor the
 // analyzer emitted, ADR 061 §4) and reports the answer over the channel. It is
-// read-only inference — no worker, no gate, no branch, no approval. StateDone on
-// success.
+// read-only inference - no worker, no gate, no branch, no approval.
 func (o *Orchestrator) answerGoal(ctx context.Context, goal supervisor.Task, analysis GoalAnalysis) error {
 	if o.answerer == nil {
 		o.registry.SetState(goal.ID, StateFailed)
@@ -544,14 +581,14 @@ func (o *Orchestrator) answerGoal(ctx context.Context, goal supervisor.Task, ana
 
 // ClarifyAndReport runs the clarifier on the goal and reports questions or ready prompt.
 func (o *Orchestrator) ClarifyAndReport(ctx context.Context, goal supervisor.Task) error {
-	res, err := o.clarifier.Clarify(goal)
+	res, err := o.clarifyGoal(ctx, goal)
 	if err != nil {
 		o.registry.SetState(goal.ID, StateFailed)
 		return fmt.Errorf("orchestrator: clarify goal %q: %w", goal.ID, err)
 	}
 
 	if res.Ready {
-		prompt := fmt.Sprintf("Goal %q is clear — reply 'confirm %s' when ready.", goal.ID, goal.ID)
+		prompt := fmt.Sprintf("Goal %q is clear - reply 'confirm %s' when ready.", goal.ID, goal.ID)
 		if err := o.reporter.Report(ctx, prompt); err != nil {
 			return fmt.Errorf("orchestrator: report ready prompt: %w", err)
 		}
@@ -580,11 +617,11 @@ func (o *Orchestrator) ConfirmAndPlan(ctx context.Context, goal supervisor.Task)
 
 // confirmAndPlanOnce performs a single attempt of planning, policy gating, and dispatch.
 func (o *Orchestrator) confirmAndPlanOnce(ctx context.Context, goal supervisor.Task) (PlanResult, error) {
-	// Registry projection (ADR 054 §3): the actor owns its goalID's state. Intake →
+	// Registry projection (ADR 054 §3): the actor owns its goalID's state. Intake ->
 	// Planning. A nil registry is a no-op; this never gates control flow.
 	o.registry.SetState(goal.ID, StatePlanning)
 
-	plan, err := o.planner.Plan(goal)
+	plan, err := o.planGoal(ctx, goal)
 	if err != nil {
 		o.registry.SetState(goal.ID, StateFailed)
 		return PlanResult{}, fmt.Errorf("orchestrator: plan goal %q: %w", goal.ID, err)
@@ -821,7 +858,7 @@ func (o *Orchestrator) ResumeWithFold(ctx context.Context, approval Approval, go
 	// it to Dispatching. A nil registry is a no-op.
 	o.registry.SetState(approval.GoalID, StatePlanning)
 
-	plan, err := o.planner.Plan(augmented)
+	plan, err := o.planGoal(ctx, augmented)
 	if err != nil {
 		o.releasePlanPolicy(approval.GoalID)
 		o.registry.SetState(approval.GoalID, StateFailed)
@@ -1024,7 +1061,8 @@ func (o *Orchestrator) dispatchSubGoals(ctx context.Context, plan Plan, subs []S
 				// Reconstruct the supervisor.Task for ReevaluateBlockedSpawn from the
 				// plan (two fields are sufficient: ID and Spec, per task 123 design notes).
 				goal := supervisor.Task{ID: plan.GoalID, Spec: plan.Goal}
-				reevOutcome, err := o.ReevaluateBlockedSpawn(
+				reevOutcome, err := o.reevaluateBlockedSpawnContext(
+					ctx,
 					goal,
 					*outcome.Blocked,
 					bound,
@@ -1161,6 +1199,8 @@ func (o *Orchestrator) dispatchOne(ctx context.Context, plan Plan, sub SubGoal) 
 	// synchronously inside o.dispatch (runtime.Run), so approvalRequested is safe to
 	// read after the call on this same goroutine. Nil RunStore leaves the hook nil.
 	cfg := o.baseConfig
+	dispatched := sub.Task
+	cfg.DispatchedTask = &dispatched
 	approvalRequested := false
 	if o.runStore != nil {
 		cfg.OnRequireApproval = func(t supervisor.Task, reason string) {
@@ -1240,8 +1280,8 @@ func (o *Orchestrator) dispatchWithSemaphore(ctx context.Context, plan Plan, sub
 // and, when the decision is not allow, a short human-facing reason recorded as the
 // sub-goal's denied-outcome Detail and reported via the Reporter.
 func (o *Orchestrator) decideSpawnWorker(plan Plan, sub SubGoal) (policy.Decision, string) {
-	// Self-repo bright line — independent of the policy file, fail-closed.
-	if targetsOwnRepo(sub) {
+	// Self-repo bright line - independent of the policy file, fail-closed.
+	if o.targetsOwnRepo(sub) {
 		return policy.DecisionDeny, fmt.Sprintf("self-repo bright line: refusing to dispatch a worker targeting %s", OwnRepo)
 	}
 

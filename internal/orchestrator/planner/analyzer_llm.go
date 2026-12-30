@@ -24,8 +24,8 @@ type LLMGoalAnalyzer struct {
 	fallback *orchestrator.HeuristicGoalAnalyzer
 }
 
-// Compile-time assertion: *LLMGoalAnalyzer satisfies orchestrator.GoalAnalyzer.
-var _ orchestrator.GoalAnalyzer = (*LLMGoalAnalyzer)(nil)
+// Compile-time assertion: *LLMGoalAnalyzer satisfies orchestrator.ContextGoalAnalyzer.
+var _ orchestrator.ContextGoalAnalyzer = (*LLMGoalAnalyzer)(nil)
 
 // NewLLMGoalAnalyzer constructs an LLMGoalAnalyzer. Resolver and invoker are
 // required; a nil resolver or invoker is a programmer error and panics.
@@ -43,46 +43,48 @@ func NewLLMGoalAnalyzer(resolver ExecutorResolver, invoke Invoker) *LLMGoalAnaly
 	}
 }
 
-// Analyze classifies a goal's Kind and Complexity by sending it to a model
-// via the Invoker seam (REQ-142-01). On any error (parse, invoke, malformed
-// output), it falls back to the heuristic analyzer (REQ-142-02) to ensure
-// the analysis never breaks goal intake.
+// Analyze classifies a goal using context.Background(). Callers with a live
+// context (such as Orchestrator) invoke AnalyzeContext via ContextGoalAnalyzer.
 func (a *LLMGoalAnalyzer) Analyze(goal supervisor.Task) (orchestrator.GoalAnalysis, error) {
-	ctx := context.Background()
+	return a.AnalyzeContext(context.Background(), goal)
+}
 
-	// Resolve a model at the comprehension capability floor (same as clarifier/planner).
+// AnalyzeContext classifies a goal's Kind, Complexity, and CapabilityTier by
+// sending it to a model via the Invoker seam under ctx (REQ-142-01, REQ-191-04).
+// If ctx is cancelled, the cancellation error is returned directly so intake
+// aborts immediately. On any other error (resolver, invoker, or non-JSON/invalid
+// output), it falls back to HeuristicGoalAnalyzer (REQ-142-02).
+func (a *LLMGoalAnalyzer) AnalyzeContext(ctx context.Context, goal supervisor.Task) (orchestrator.GoalAnalysis, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
 	entry, err := a.resolver.Resolve(ctx, router.RoutingSpec{
 		MinCapability:   1,
 		SensitivityHint: router.SensitivityNone,
 	})
 	if err != nil {
-		// Fallback to heuristic on resolver error (never break intake).
-		return a.fallback.Analyze(goal)
+		if ctx.Err() != nil {
+			return orchestrator.GoalAnalysis{}, ctx.Err()
+		}
+		return a.fallback.AnalyzeContext(ctx, goal)
 	}
 
 	prompt := a.buildPrompt(goal.Spec)
 	response, err := a.invoke(ctx, entry, prompt)
 	if err != nil {
-		// Fallback to heuristic on invoke error (never break intake).
-		return a.fallback.Analyze(goal)
+		if ctx.Err() != nil {
+			return orchestrator.GoalAnalysis{}, ctx.Err()
+		}
+		return a.fallback.AnalyzeContext(ctx, goal)
+	}
+	if ctx.Err() != nil {
+		return orchestrator.GoalAnalysis{}, ctx.Err()
 	}
 
-	// Parse the response into a GoalAnalysis; fallback on parse error.
 	analysis, err := a.parse(response)
 	if err != nil {
-		// Fallback to heuristic on parse error (never break intake).
-		return a.fallback.Analyze(goal)
-	}
-
-	// The strict JSON path emits an authoritative tier (1–3). The lenient string
-	// path recovers kind/complexity from prose but has no structured tier and leaves
-	// CapabilityTier == 0. Backfill that unset tier from the heuristic so a
-	// successful analysis always carries a definite tier — the LLM tier stays
-	// authoritative where it exists; the heuristic is the floor where it does not.
-	if analysis.CapabilityTier == 0 {
-		if h, herr := a.fallback.Analyze(goal); herr == nil {
-			analysis.CapabilityTier = h.CapabilityTier
-		}
+		return a.fallback.AnalyzeContext(ctx, goal)
 	}
 
 	return analysis, nil
@@ -116,87 +118,58 @@ type rawAnalysis struct {
 	Rationale  *string `json:"rationale"`
 }
 
-// parse extracts Kind, Complexity, CapabilityTier, and Rationale from the model
-// response. It attempts JSON parsing first; if that fails, it falls back to lenient
-// string heuristics (same pattern as LLMClarifier). The tier is authoritative when
-// the model emits a valid value (1–3); an absent or out-of-range tier makes the
-// whole response fall back to the heuristic (task 142 contract), so kind, complexity,
-// and tier stay from one consistent source rather than a mixed LLM/heuristic result.
+// parse extracts Kind, Complexity, CapabilityTier, and Rationale from a JSON
+// classification object in the model response. When no valid JSON classification
+// object is present or any required field (kind, complexity, tier 1..3) is
+// missing or invalid, parse returns an error so AnalyzeContext falls back to
+// HeuristicGoalAnalyzer rather than guessing KindCoding from non-JSON prose.
 func (a *LLMGoalAnalyzer) parse(response string) (orchestrator.GoalAnalysis, error) {
 	trimmed := strings.TrimSpace(response)
 	if trimmed == "" {
 		return orchestrator.GoalAnalysis{}, errors.New("analyzer_llm: empty model response")
 	}
 
-	// 1. Try to extract and parse JSON from the response.
 	start := strings.IndexByte(trimmed, '{')
 	end := strings.LastIndexByte(trimmed, '}')
-	if start != -1 && end != -1 && start < end {
-		trimmed = trimmed[start : end+1]
+	if start == -1 || end == -1 || start >= end {
+		return orchestrator.GoalAnalysis{}, errors.New("analyzer_llm: no JSON classification object in model response")
 	}
+	trimmed = trimmed[start : end+1]
 
 	var ra rawAnalysis
-	if err := json.Unmarshal([]byte(trimmed), &ra); err == nil && ra.Kind != nil && ra.Complexity != nil {
-		// Validate the kind and complexity values.
-		kind := orchestrator.GoalKind(*ra.Kind)
-		complexity := orchestrator.GoalComplexity(*ra.Complexity)
-
-		// Normalize kind to lowercase.
-		kind = orchestrator.GoalKind(strings.ToLower(string(kind)))
-		if kind != orchestrator.KindAnswer && kind != orchestrator.KindCoding {
-			return orchestrator.GoalAnalysis{}, fmt.Errorf("analyzer_llm: invalid kind %q (want answer or coding)", *ra.Kind)
-		}
-
-		// Normalize complexity to lowercase.
-		complexity = orchestrator.GoalComplexity(strings.ToLower(string(complexity)))
-		if complexity != orchestrator.ComplexitySimple && complexity != orchestrator.ComplexityComplex {
-			return orchestrator.GoalAnalysis{}, fmt.Errorf("analyzer_llm: invalid complexity %q (want simple or complex)", *ra.Complexity)
-		}
-
-		// Tier is authoritative when present and in range (1–3). An absent or
-		// out-of-range tier fails the parse so Analyze falls back to the heuristic
-		// (kind/complexity/tier all from one source), matching task 142's contract.
-		if ra.Tier == nil {
-			return orchestrator.GoalAnalysis{}, errors.New("analyzer_llm: missing tier")
-		}
-		if *ra.Tier < 1 || *ra.Tier > 3 {
-			return orchestrator.GoalAnalysis{}, fmt.Errorf("analyzer_llm: invalid tier %d (want 1..3)", *ra.Tier)
-		}
-
-		rationale := ""
-		if ra.Rationale != nil {
-			rationale = *ra.Rationale
-		}
-
-		return orchestrator.GoalAnalysis{
-			Kind:           kind,
-			Complexity:     complexity,
-			CapabilityTier: *ra.Tier,
-			Rationale:      rationale,
-		}, nil
+	if err := json.Unmarshal([]byte(trimmed), &ra); err != nil {
+		return orchestrator.GoalAnalysis{}, fmt.Errorf("analyzer_llm: unmarshal JSON classification: %w", err)
+	}
+	if ra.Kind == nil || ra.Complexity == nil {
+		return orchestrator.GoalAnalysis{}, errors.New("analyzer_llm: missing kind or complexity")
 	}
 
-	// 2. Fallback: parse lenient string heuristics if JSON fails.
-	lower := strings.ToLower(response)
-
-	// Infer kind from keywords.
-	kind := orchestrator.KindAnswer // default
-	if strings.Contains(lower, "coding") || strings.Contains(lower, "build") || strings.Contains(lower, "task") {
-		kind = orchestrator.KindCoding
+	kind := orchestrator.GoalKind(strings.ToLower(strings.TrimSpace(*ra.Kind)))
+	if kind != orchestrator.KindAnswer && kind != orchestrator.KindCoding {
+		return orchestrator.GoalAnalysis{}, fmt.Errorf("analyzer_llm: invalid kind %q (want answer or coding)", *ra.Kind)
 	}
 
-	// Infer complexity from keywords.
-	complexity := orchestrator.ComplexitySimple // default
-	if strings.Contains(lower, "complex") || strings.Contains(lower, "multi") || strings.Contains(lower, "involved") {
-		complexity = orchestrator.ComplexityComplex
+	complexity := orchestrator.GoalComplexity(strings.ToLower(strings.TrimSpace(*ra.Complexity)))
+	if complexity != orchestrator.ComplexitySimple && complexity != orchestrator.ComplexityComplex {
+		return orchestrator.GoalAnalysis{}, fmt.Errorf("analyzer_llm: invalid complexity %q (want simple or complex)", *ra.Complexity)
 	}
 
-	// CapabilityTier is left 0 (unset) on the lenient string-heuristic path: the
-	// model gave no structured tier, so the routing wiring falls back to its default
-	// floor rather than guessing a tier from prose.
+	if ra.Tier == nil {
+		return orchestrator.GoalAnalysis{}, errors.New("analyzer_llm: missing tier")
+	}
+	if *ra.Tier < 1 || *ra.Tier > 3 {
+		return orchestrator.GoalAnalysis{}, fmt.Errorf("analyzer_llm: invalid tier %d (want 1..3)", *ra.Tier)
+	}
+
+	rationale := ""
+	if ra.Rationale != nil {
+		rationale = *ra.Rationale
+	}
+
 	return orchestrator.GoalAnalysis{
-		Kind:       kind,
-		Complexity: complexity,
-		Rationale:  "parsed from lenient string heuristics",
+		Kind:           kind,
+		Complexity:     complexity,
+		CapabilityTier: *ra.Tier,
+		Rationale:      rationale,
 	}, nil
 }

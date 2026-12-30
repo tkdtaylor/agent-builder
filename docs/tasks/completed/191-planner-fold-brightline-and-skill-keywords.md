@@ -2,7 +2,7 @@
 
 **Project:** agent-builder
 **Created:** 2026-12-30
-**Status:** ready
+**Status:** completed
 **Model tier:** balanced
 
 ## Goal
@@ -47,11 +47,11 @@ Preserve folded `Additional information:` notes on `StructuredPlanner` sub-goals
 
 ## Acceptance criteria
 
-- [ ] [REQ-191-01] TC-191-01/02: `StructuredPlanner` preserves folded `Additional information:` on sub-goal specs, `TestTC128_06` passes 50 `-race` runs, and `cancel` keeps `StateCancelled`.
-- [ ] [REQ-191-02] TC-191-03: `targetsOwnRepo` blocks `agent-builder` targets configured via `PublishRemote`, git `origin`, or stacked URL schemes.
-- [ ] [REQ-191-03] TC-191-04: Natural-language non-coding and docs goals select `"general-task"` and `"docs-fix"` with `F-016` green.
-- [ ] [REQ-191-04] TC-191-05/06: `LLMGoalAnalyzer` falls back on non-JSON prose, `LLMPlanner` orders recipes deterministically, and `ctx` cancellation aborts in-flight LLM planning/analysis.
-- [ ] [REQ-191-05] TC-191-07: `-race` suite and `make check` pass.
+- [x] [REQ-191-01] TC-191-01/02: `StructuredPlanner` preserves folded `Additional information:` on sub-goal specs, `TestTC128_06` passes 50 `-race` runs, and `cancel` keeps `StateCancelled`.
+- [x] [REQ-191-02] TC-191-03: `targetsOwnRepo` blocks `agent-builder` targets configured via `PublishRemote`, git `origin`, or stacked URL schemes.
+- [x] [REQ-191-03] TC-191-04: Natural-language non-coding and docs goals select `"general-task"` and `"docs-fix"` with `F-016` green.
+- [x] [REQ-191-04] TC-191-05/06: `LLMGoalAnalyzer` falls back on non-JSON prose, `LLMPlanner` orders recipes deterministically, and `ctx` cancellation aborts in-flight LLM planning/analysis.
+- [x] [REQ-191-05] TC-191-07: `-race` suite and `make check` pass.
 
 ## Verification plan
 

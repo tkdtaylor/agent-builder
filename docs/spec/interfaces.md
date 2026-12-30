@@ -724,6 +724,13 @@ type Planner interface {
     Plan(goal supervisor.Task) (Plan, error)
 }
 
+// Optional context-aware extension implemented by StructuredPlanner and LLMPlanner (ADR 067, task 191)
+// so Orchestrator threads per-goal cancellation down to model invocations.
+type ContextPlanner interface {
+    Planner
+    PlanContext(ctx context.Context, goal supervisor.Task) (Plan, error)
+}
+
 type Plan struct {
     Goal     string    // original goal text (inbound Task.Spec)
     GoalID   string    // original goal Task.ID — the plan-state key
@@ -854,12 +861,18 @@ type Clarifier interface {
     Clarify(goal supervisor.Task) (Clarification, error)
 }
 
+// Optional context-aware extension implemented by HeuristicClarifier and LLMClarifier (ADR 067, task 191).
+type ContextClarifier interface {
+    Clarifier
+    ClarifyContext(ctx context.Context, goal supervisor.Task) (Clarification, error)
+}
+
 type Clarification struct {
     Ready     bool
     Questions []string
 }
 
-- **Clarification rules (`HeuristicClarifier`):** prompts for a git repository when missing unless the goal specifies a `general-task:` prefix or resolves to `general-task` via skill selection (task 183). Non-coding general tasks do not require a repository worktree.
+- **Clarification rules (`HeuristicClarifier`):** prompts for a git repository when missing unless the goal specifies a `general-task:` prefix or resolves to `general-task` via skill selection (tasks 183, 191). Non-coding general tasks do not require a repository worktree.
 
 // GoalAnalyzer interface (ADR 060 §4, task 142; tier emission ADR 061 §4, task 146):
 // Classifies a goal's Kind (answer vs coding), Complexity, and the required model-
@@ -871,6 +884,12 @@ type GoalAnalyzer interface {
     Analyze(goal supervisor.Task) (GoalAnalysis, error)
 }
 
+// Optional context-aware extension implemented by HeuristicGoalAnalyzer and LLMGoalAnalyzer (ADR 067, task 191).
+type ContextGoalAnalyzer interface {
+    GoalAnalyzer
+    AnalyzeContext(ctx context.Context, goal supervisor.Task) (GoalAnalysis, error)
+}
+
 type GoalAnalysis struct {
     Kind           GoalKind       // "answer" or "coding"
     Complexity     GoalComplexity // "simple" or "complex"
@@ -878,27 +897,26 @@ type GoalAnalysis struct {
     Rationale      string         // human-readable reason (audit/report)
 }
 
-// CapabilityTier rubric (ADR 061 §4) — the single source the routing spec's
+// CapabilityTier rubric (ADR 061 §4) - the single source the routing spec's
 // MinCapability is built from; the router (ADR 043) then picks the cheapest eligible
 // entry at or above it:
 //   1  simple / mechanical goal
 //   2  complex goal (no design/security signal)
 //   3  design / architecture / security / concurrency / cryptography goal
-//   0  unset / ambiguous → the wiring falls back to its default floor (defaultMinCapability = 1)
+//   0  unset / ambiguous -> the wiring falls back to its default floor (defaultMinCapability = 1)
 //
-// HeuristicGoalAnalyzer: Complexity=simple→1, Complexity=complex→2, bumped to 3 when a
+// HeuristicGoalAnalyzer: Complexity=simple->1, Complexity=complex->2, bumped to 3 when a
 //   design/security keyword is present (security, secure, auth, crypto, architecture,
-//   design, concurren…, distributed). It never emits 0 — complexity is always definite.
+//   design, concurren..., distributed). It never emits 0 - complexity is always definite.
 // LLMGoalAnalyzer: emits the tier directly in its JSON contract ("tier": 1|2|3) and is
-//   authoritative when the value is valid; a missing/out-of-range tier (or any parse/
-//   invoke error) falls back to the heuristic's tier, and the lenient string-recovery
-//   path backfills its unset tier from the heuristic so a successful analysis always
-//   carries a definite tier.
+//   authoritative when the value is valid; a missing/out-of-range tier, non-JSON prose
+//   response, or non-cancellation resolver/invoker error fails parse and falls back to
+//   HeuristicGoalAnalyzer (task 191), while context cancellation propagates directly.
 //
 // Answerer.Answer takes this tier (not Complexity): it is wired straight into the
 // answer route's RoutingSpec.MinCapability, so GoalAnalysis.CapabilityTier is the one
-// place the answer route's capability floor is decided (no parallel complexity→tier map).
-// SensitivityHint stays orthogonal — the same tier yields the same MinCapability at any
+// place the answer route's capability floor is decided (no parallel complexity->tier map).
+// SensitivityHint stays orthogonal - the same tier yields the same MinCapability at any
 // sensitivity.
 
 type GoalKind string
@@ -920,23 +938,7 @@ type Containment struct {
 }
 ```
 
-- **v1 Planner concrete — `StructuredPlanner`** (ADR 046 §1 Option A, rule-based, no
-  LLM, no `internal/executor` import). Structured-plan text format: each non-blank,
-  non-`#` line is one sub-goal `"<recipe>: <spec>"`; a line with no recognized recipe
-  prefix, and a goal with no parseable sub-goal line (which collapses to a single
-  sub-goal), resolve their recipe through the **skill registry** rather than the raw
-  default (ADR 066 / task 177): `skill.SelectForGoal(text, <registered skills>,
-  DefaultRecipeName)` keyword-matches the text against each registered `Manifest` and
-  returns the selected `Manifest.RecipeName`, with `DefaultRecipeName` (`coding-agent`)
-  as the **fallback** parameter, no longer the sole selector. Built-in skills
-  (`coding-agent`, `docs-fix`, `agent-builder-worker`, `general-task`) are registered at package init
-  (`internal/orchestrator/skills.go`), each declaring their respective `RecipeName`.
-  Generic coding goals with no specialized skill keyword match resolve to `coding-agent`.
-  An explicit `"<recipe>:"` prefix bypasses skill selection (the operator named a recipe directly). `Plan` errors only on a hard configuration fault
-  (an unregistered fallback skill). The `StructuredPlanner.Skills` field injects a
-  registry snapshot for testing; nil means the live package registry. The `LLMPlanner`
-  is a named follow-on (ADR 046 §6) behind the same seam; its recipe names are always
-  model-named explicitly (fail-closed), so it has no default-resolution path to route.
+- **v1 Planner concrete - `StructuredPlanner`** (ADR 046 §1 Option A, rule-based, no LLM, no `internal/executor` import). Structured-plan text format: each non-blank, non-`#` line is one sub-goal `"<recipe>: <spec>"`; any `"Additional information:"` trailer appended by `FoldGoalText` is detached before sub-goal line splitting (so folded bullet items never become extra sub-goals) and re-attached to every emitted `SubGoal.Task.Spec` (task 191). A line with no recognized recipe prefix, and a goal with no parseable sub-goal line (which collapses to a single sub-goal), resolve their recipe through the **skill registry** rather than the raw default (ADR 066, ADR 067, tasks 177 and 191): `skill.SelectForGoal(text, <registered skills>, DefaultRecipeName)` matches `Name`, `Keywords`, and `Description` case-insensitively on word/phrase boundaries (evaluating non-fallback skills ahead of `DefaultRecipeName`) and returns the selected `Manifest.RecipeName`. Built-in skills (`coding-agent`, `docs-fix`, `agent-builder-worker`, `general-task`) are registered at package init (`internal/orchestrator/skills.go`), each declaring natural-language `Keywords` and their respective `RecipeName`. Generic coding goals with no specialized skill keyword match resolve to `coding-agent`. An explicit `"<recipe>:"` prefix bypasses skill selection (the operator named a recipe directly). `Plan` errors only on a hard configuration fault (an unregistered fallback skill). The `StructuredPlanner.Skills` field injects a registry snapshot for testing; nil means the live package registry. `LLMPlanner` (ADR 046 §6) implements the same `Planner` / `ContextPlanner` seam, exports `KnownRecipes map[string]bool`, renders available recipe names in deterministic sorted order in its prompt (task 191), and requires model-named recipes explicitly (fail-closed).
 - **`general-task` recipe seams (task 183):**
   - `OutputArtifactGate`: implements `supervisor.Gate` and `gate.Blocker`. Asserts that the configured output artifact file exists and has size greater than zero.
   - `ArtifactResultSink`: implements `supervisor.ResultSink`. Records successful artifact completion locally without git remote pushes.
@@ -989,13 +991,7 @@ type Containment struct {
   dispatch; `deny`/`require_approval`/any error → that worker is **not** spawned, a
   failed (denied) outcome is recorded, and the denial is reported via `Reporter`.
   Fail-closed (routes on `resp.Decision`, never the error).
-- **Self-repo bright line (task 085 / ADR 050 §2, ADR 042):** belt-and-suspenders.
-  *Runtime:* `decideSpawnWorker` denies any sub-goal whose `TargetRepo` or `Sink` equals
-  `OwnRepo` (`github.com/tkdtaylor/agent-builder`) **before** consulting the policy
-  engine — fail-closed, independent of the policy file. *Static:* fitness check **F-013**
-  (`make fitness-no-self-repo-sink`) asserts no registered recipe declares the own-repo
-  as a result sink. Either alone is a single point of failure; both make the line
-  unreachable by construction and at runtime.
+- **Self-repo bright line (tasks 085, 191 / ADR 050 §2, ADR 042, ADR 067):** belt-and-suspenders. *Runtime:* `decideSpawnWorker` calls `o.targetsOwnRepo(sub)` and denies any sub-goal whose `TargetRepo`, `Sink`, `Task.Repo`, repo references in `Task.Spec`, `baseConfig.PublishRemote`, or `baseConfig.Worktree` git remote URL canonicalize (including stacked URL schemes such as `git+https://` or `https://https://`) to `OwnRepo` (`github.com/tkdtaylor/agent-builder`) **before** consulting the policy engine, fail-closed and independent of the policy file. *Static:* fitness check **F-013** (`make fitness-no-self-repo-sink`) asserts no registered recipe declares the own-repo as a result sink. Either alone is a single point of failure; both make the line unreachable by construction and at runtime.
 - **Self-containment posture (task 085 / ADR 050 §3):** `Containment()` returns the
   L2-assertable posture — `exec-sandbox` profile, rootless, read-only rootfs,
   resource-limited, `default-deny` egress — the same profile a worker box runs under.
@@ -1151,12 +1147,13 @@ func NewFileStore(dir string) (*FileStore, error) // *FileStore implements Store
 
 ### `internal/skill` seam (general skill system)
 
-A stdlib-only leaf that adds a governance/selection layer above `internal/recipe` execution strategies (ADR 066, task 176). A skill is a governed capability that declares which `recipe.Recipe` it executes through; the recipe still owns the execution factories. At runtime, `StructuredPlanner` actively resolves skills via `skill.SelectForGoal` before recipe dispatch (falling back to `DefaultRecipeName`). Four built-in skills are registered at orchestrator init: `coding-agent`, `docs-fix`, `agent-builder-worker`, and `general-task` (tasks 177, 183).
+A stdlib-only leaf that adds a governance/selection layer above `internal/recipe` execution strategies (ADR 066, ADR 067, tasks 176 and 191). A skill is a governed capability that declares which `recipe.Recipe` it executes through; the recipe still owns the execution factories. At runtime, `StructuredPlanner` actively resolves skills via `skill.SelectForGoal` before recipe dispatch (falling back to `DefaultRecipeName`). Four built-in skills are registered at orchestrator init: `coding-agent`, `docs-fix`, `agent-builder-worker`, and `general-task` (tasks 177, 183, 191).
 
 ```go
 type Manifest struct {
     Name                string   // unique registry key + human name; matched by SelectForGoal
     Description         string   // human summary; also matched by SelectForGoal
+    Keywords            []string // natural-language words/phrases matched on word boundaries by SelectForGoal
     RecipeName          string   // the recipe.Register name this skill executes through
     RequiredPermissions []string // declared now, enforced by a follow-on
     GateChecks          []string // declared now, enforced by a follow-on
@@ -1166,8 +1163,9 @@ func Register(name string, m Manifest) error // ERROR (not panic) on a duplicate
 func Select(name string) (Manifest, error)   // descriptive not-found error
 func List() []string                         // registered names, sorted
 func Registry() map[string]Manifest          // snapshot copy of the live registry
-// Pure v1 selection: case-insensitive substring match of goalText against each
-// manifest's Name then Description, sorted-key iteration; no match → registry[fallback].
+// Pure deterministic selection: evaluates specialized non-fallback skills in sorted key
+// order ahead of fallback, matching goalText case-insensitively on word/phrase boundaries
+// against Name, Keywords, and Description; no match -> registry[fallback].
 func SelectForGoal(goalText string, registry map[string]Manifest, fallback string) (Manifest, error)
 ```
 

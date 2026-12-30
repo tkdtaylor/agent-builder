@@ -2,7 +2,12 @@ package orchestrator
 
 import (
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
+
+	"github.com/tkdtaylor/agent-builder/internal/runtime"
 )
 
 // Containment, egress posture, and the self-repo bright line (task 085 / ADR 050).
@@ -136,15 +141,20 @@ func CanonicalizeRepo(raw string) string {
 	// Convert backslashes to forward slashes (normalize path separators).
 	s = strings.ReplaceAll(s, `\`, "/")
 
-	// Strip scheme:// prefix (https://, http://, ssh://, git://, etc.).
-	if i := strings.Index(s, "://"); i != -1 {
-		s = s[i+3:]
+	// Strip stacked scheme:// and protocol-relative // prefixes (e.g. git+https://, https://https://).
+	for {
+		if i := strings.Index(s, "://"); i != -1 {
+			s = s[i+3:]
+			continue
+		}
+		if strings.HasPrefix(s, "//") {
+			s = strings.TrimPrefix(s, "//")
+			continue
+		}
+		break
 	}
 
-	// Strip protocol-relative // prefix.
-	s = strings.TrimPrefix(s, "//")
-
-	// Handle scp-form "host:path" → "host/path" (colon before first slash, and the
+	// Handle scp-form "host:path" -> "host/path" (colon before first slash, and the
 	// segment after the colon is NOT all-digits, i.e., not a port). BUT: only convert
 	// if the colon comes AFTER an @ or there's no @ at all (which indicates scp form
 	// like git@host:path, not userinfo like user:pass@host).
@@ -163,7 +173,7 @@ func CanonicalizeRepo(raw string) string {
 				// scp path separator, not a port: convert colon to slash.
 				s = s[:c] + "/" + rest
 			}
-			// if it IS a port (all digits), leave the colon — url.Parse below strips it.
+			// if it IS a port (all digits), leave the colon - url.Parse below strips it.
 		}
 	}
 
@@ -190,39 +200,26 @@ func CanonicalizeRepo(raw string) string {
 	return host + "/" + path
 }
 
-// targetsOwnRepo reports whether a sub-goal's target repo or result sink is the
-// agent-builder self-repo. It is the runtime predicate behind REQ-085-05a: a true
-// return means the orchestrator must refuse to dispatch the worker, fail-closed,
-// regardless of the policy decision.
-//
-// The check is performed in three places:
-//  1. sub.Task.Repo — set by the planner from the inbound goal.Repo; this is the
-//     worker's EFFECTIVE target (what decides where the worker writes).
-//  2. sub.TargetRepo — optional override set by test or future dynamic routing.
-//  3. sub.Sink — optional override for result-sink target.
-//
-// All three are canonicalized before comparison so the guard catches all forms of
-// the own-repo path (https://, git@, .git suffix, case variations, trailing slash).
-// If canonicalization fails (empty result from a non-empty input), the guard
-// treats it conservatively as a potential match (fail-closed: when in doubt, deny).
+// targetsOwnRepo reports whether a sub-goal's target repo, result sink, or
+// embedded goal-text repo reference points to the agent-builder self-repo.
+// If canonicalization fails on an explicit repo/sink field (empty result from
+// a non-empty input), the guard treats it conservatively as a match (fail-closed).
 func targetsOwnRepo(sub SubGoal) bool {
 	canonOwnRepo := CanonicalizeRepo(OwnRepo)
 
 	// Check the worker's effective target (Task.Repo set by the planner).
 	if sub.Task.Repo != "" {
 		if canonical := CanonicalizeRepo(sub.Task.Repo); canonical == "" {
-			// Failed to canonicalize a non-empty repo — fail-closed: treat as a match.
 			return true
 		} else if canonical == canonOwnRepo {
 			return true
 		}
 	}
 
-	// Check optional explicit overrides (used by tests or future dynamic routing).
+	// Check optional explicit overrides (used by LLMPlanner, tests, or dynamic routing).
 	for _, target := range []string{sub.TargetRepo, sub.Sink} {
 		if target != "" {
 			if canonical := CanonicalizeRepo(target); canonical == "" {
-				// Failed to canonicalize a non-empty target — fail-closed.
 				return true
 			} else if canonical == canonOwnRepo {
 				return true
@@ -230,5 +227,124 @@ func targetsOwnRepo(sub SubGoal) bool {
 		}
 	}
 
+	if specTargetsOwnRepo(sub.Task.Spec, canonOwnRepo) {
+		return true
+	}
+
 	return false
+}
+
+// targetsOwnRepo checks both sub-goal fields/spec text and the orchestrator's
+// base runtime.Config (PublishRemote and Worktree git remotes) so bare
+// StructuredPlanner sub-goals cannot target OwnRepo via environment defaults.
+func (o *Orchestrator) targetsOwnRepo(sub SubGoal) bool {
+	if targetsOwnRepo(sub) {
+		return true
+	}
+	return baseConfigTargetsOwnRepo(o.baseConfig, CanonicalizeRepo(OwnRepo))
+}
+
+func specTargetsOwnRepo(spec, canonOwnRepo string) bool {
+	for _, rawTok := range strings.Fields(spec) {
+		tok := strings.Trim(rawTok, "\"'`()[]{}<>,;!?")
+		tok = strings.TrimRight(tok, ".")
+		lowerTok := strings.ToLower(tok)
+		for _, prefix := range []string{"target_repo=", "repo=", "sink=", "target_repo:", "repo:", "sink:"} {
+			if strings.HasPrefix(lowerTok, prefix) && !strings.HasPrefix(lowerTok, prefix+"//") {
+				tok = tok[len(prefix):]
+				tok = strings.Trim(tok, "\"'`()[]{}<>,;!?")
+				tok = strings.TrimRight(tok, ".")
+				lowerTok = strings.ToLower(tok)
+				break
+			}
+		}
+		if !strings.Contains(lowerTok, "github.com") {
+			continue
+		}
+		canon := CanonicalizeRepo(tok)
+		if canon == canonOwnRepo || strings.HasPrefix(canon, canonOwnRepo+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func baseConfigTargetsOwnRepo(base runtime.Config, canonOwnRepo string) bool {
+	remote := strings.TrimSpace(base.PublishRemote)
+	worktree := strings.TrimSpace(base.Worktree)
+
+	if remote != "" {
+		if remoteURLTargetsOwnRepo(remote, canonOwnRepo) {
+			return true
+		}
+		if isRemoteAlias(remote) && worktree != "" {
+			if remoteURLTargetsOwnRepo(gitRemoteURL(worktree, remote), canonOwnRepo) {
+				return true
+			}
+		}
+	}
+
+	if worktree != "" {
+		if remoteURLTargetsOwnRepo(gitRemoteURL(worktree, "origin"), canonOwnRepo) {
+			return true
+		}
+	}
+	return false
+}
+
+func isLocalFilesystemRepo(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if (strings.HasPrefix(s, "/") && !strings.HasPrefix(s, "//")) ||
+		strings.HasPrefix(s, "./") ||
+		strings.HasPrefix(s, "../") {
+		return true
+	}
+	return strings.HasPrefix(strings.ToLower(s), "file://")
+}
+
+func isRemoteAlias(raw string) bool {
+	s := strings.TrimSpace(raw)
+	return s != "" && !strings.ContainsAny(s, "/:\\")
+}
+
+func remoteURLTargetsOwnRepo(raw, canonOwnRepo string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	if isLocalFilesystemRepo(s) {
+		localPath := s
+		if strings.HasPrefix(strings.ToLower(localPath), "file://") {
+			localPath = localPath[len("file://"):]
+		}
+		if strings.Contains(strings.ToLower(filepath.ToSlash(localPath)), canonOwnRepo) {
+			return true
+		}
+		if url := gitRemoteURL(localPath, "origin"); url != "" && !isLocalFilesystemRepo(url) {
+			canon := CanonicalizeRepo(url)
+			return canon == "" || canon == canonOwnRepo
+		}
+		return false
+	}
+	if isRemoteAlias(s) {
+		return false
+	}
+	canon := CanonicalizeRepo(s)
+	return canon == "" || canon == canonOwnRepo
+}
+
+func gitRemoteURL(worktree, remoteName string) string {
+	wt := strings.TrimSpace(worktree)
+	name := strings.TrimSpace(remoteName)
+	if wt == "" || name == "" {
+		return ""
+	}
+	if _, err := os.Stat(filepath.Join(wt, ".git")); err != nil {
+		return ""
+	}
+	out, err := exec.Command("git", "-C", wt, "remote", "get-url", name).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }
