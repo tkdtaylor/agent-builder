@@ -373,6 +373,20 @@ func (s *DurableStore[P]) StoredID(key string) (string, bool) {
 	return e.StoredID, true
 }
 
+// Keys returns the sorted list of non-deleted keys currently present in the
+// durable index. It returns key metadata only (never entry content), so callers
+// must still call Get to read values through the memory-guard read-gate.
+func (s *DurableStore[P]) Keys() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	keys := make([]string, 0, len(s.index))
+	for k := range s.index {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
 // Get gates the read through the memory-guard read-gate using the entry's exact
 // scoped read token. A key that was never written returns (zero, false, nil)
 // WITHOUT a gate call. A present key is gated: on ErrReadGateDenied it returns

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/tkdtaylor/agent-builder/internal/orchestrator"
+	"github.com/tkdtaylor/agent-builder/internal/runstore"
 	"github.com/tkdtaylor/agent-builder/internal/supervisor"
 )
 
@@ -466,9 +468,13 @@ func (a *goalActor) applyCancel(ctx context.Context) {
 	// 2. Fire the per-goal cancel context - the in-flight-worker teardown trigger.
 	cancelled := a.oc.registry.Cancel(gid)
 
-	// 3. Consume the plan under the same delete path as Resume (no double-dispatch).
-	if _, err := a.oc.orch.ConsumePlanOnCancel(gid); err != nil {
-		a.oc.report(ctx, fmt.Sprintf("cancel for goal %q: plan-consume error: %v", gid, err))
+	// 3. Consume the plan under the same delete path as Resume (no double-dispatch)
+	// and mark any non-terminal RunStore record terminal so restarts stay cancelled.
+	if a.oc.orch != nil {
+		if _, err := a.oc.orch.ConsumePlanOnCancel(gid); err != nil {
+			a.oc.report(ctx, fmt.Sprintf("cancel for goal %q: plan-consume error: %v", gid, err))
+		}
+		a.oc.orch.CancelRecord(gid)
 	}
 
 	// 4. Terminal Cancelled projection + report. Set state regardless of whether a
@@ -565,4 +571,201 @@ func (a *goalActor) spawnAmendment(ctx context.Context, infos []string) {
 		// same drain-shutdown signal so a lingering amendment actor also stops cleanly.
 		a.oc.runGoalActor(ctx, amend, a.mailboxes, a.admit, a.wg, a.shutdown)
 	}
+}
+
+// rehydrateStartup registers in-flight RunStore records and durable PlanStore
+// pending plans inside the control plane before steady-state intake begins
+// (REQ-194-03):
+//   - StatusNeedsHuman: projected as StateFailed with one operator report, never
+//     auto-dispatched.
+//   - StatusAwaitingApproval (or non-empty Pending): mailbox, StateAwaitingApproval
+//     projection, per-goal cancel handle, and a lingering approval actor awaiting
+//     operator approve/deny/cancel without auto-dispatch.
+//   - StatusRunning (or StatusPending with no Pending): mailbox, StateQueued
+//     projection, per-goal cancel handle, and an asynchronous running actor calling
+//     ResumeFromRecord without blocking intake.
+func (oc orchestrateConfig) rehydrateStartup(ctx context.Context, mailboxes *commandMailboxes, admit chan struct{}, wg *sync.WaitGroup, shutdown <-chan struct{}) {
+	if len(oc.rehydratedRecords) == 0 && !oc.rehydratePlans {
+		return
+	}
+
+	seen := make(map[string]bool, len(oc.rehydratedRecords))
+	for _, rec := range oc.rehydratedRecords {
+		if rec.GoalID == "" {
+			continue
+		}
+		seen[rec.GoalID] = true
+
+		var plan orchestrator.Plan
+		hasPlan := len(rec.Plan) > 0 && json.Unmarshal(rec.Plan, &plan) == nil
+		goalSpec := rec.Goal
+		if goalSpec == "" && hasPlan {
+			goalSpec = plan.Goal
+		}
+		goalTask := supervisor.Task{ID: rec.GoalID, Spec: goalSpec}
+
+		switch {
+		case rec.Status == runstore.StatusNeedsHuman:
+			oc.registry.Register(rec.GoalID, orchestrator.StateFailed)
+			oc.projectRehydratedSubGoals(rec, plan, hasPlan)
+			oc.report(supervisor.WithGoalID(ctx, rec.GoalID),
+				fmt.Sprintf("needs-human: goal %q requires human attention (parked on startup; not re-dispatched)", rec.GoalID))
+
+		case rec.Status == runstore.StatusAwaitingApproval || len(rec.Pending) > 0:
+			if len(rec.Pending) == 0 && hasPlan && oc.orch != nil {
+				if plan.GoalID == "" {
+					plan.GoalID = rec.GoalID
+				}
+				oc.orch.RestorePendingPlan(plan)
+			}
+			mailbox := mailboxes.Create(rec.GoalID)
+			oc.registry.Register(rec.GoalID, orchestrator.StateAwaitingApproval)
+			oc.projectRehydratedSubGoals(rec, plan, hasPlan)
+			goalCtx, cancel := context.WithCancel(supervisor.WithGoalID(ctx, rec.GoalID))
+			oc.registry.SetCancelFunc(rec.GoalID, cancel)
+			oc.runRehydratedApprovalActor(goalCtx, goalTask, mailbox, mailboxes, admit, wg, shutdown)
+
+		default:
+			mailbox := mailboxes.Create(rec.GoalID)
+			oc.registry.Register(rec.GoalID, orchestrator.StateQueued)
+			oc.projectRehydratedSubGoals(rec, plan, hasPlan)
+			goalCtx, cancel := context.WithCancel(supervisor.WithGoalID(ctx, rec.GoalID))
+			oc.registry.SetCancelFunc(rec.GoalID, cancel)
+			oc.runRehydratedRunningActor(goalCtx, rec, goalTask, mailbox, mailboxes, admit, wg, shutdown)
+		}
+	}
+
+	if oc.rehydratePlans && oc.orch != nil {
+		for _, plan := range oc.orch.PendingPlans() {
+			if plan.GoalID == "" || seen[plan.GoalID] {
+				continue
+			}
+			seen[plan.GoalID] = true
+			mailbox := mailboxes.Create(plan.GoalID)
+			oc.registry.Register(plan.GoalID, orchestrator.StateAwaitingApproval)
+			goalCtx, cancel := context.WithCancel(supervisor.WithGoalID(ctx, plan.GoalID))
+			oc.registry.SetCancelFunc(plan.GoalID, cancel)
+			goalTask := supervisor.Task{ID: plan.GoalID, Spec: plan.Goal}
+			oc.runRehydratedApprovalActor(goalCtx, goalTask, mailbox, mailboxes, admit, wg, shutdown)
+		}
+	}
+}
+
+func (oc orchestrateConfig) projectRehydratedSubGoals(rec runstore.Record, plan orchestrator.Plan, hasPlan bool) {
+	recipeByTask := make(map[string]string)
+	if hasPlan {
+		for _, sub := range plan.SubGoals {
+			recipeByTask[sub.Task.ID] = sub.RecipeName
+		}
+	}
+	pendingTasks := make(map[string]bool, len(rec.Pending))
+	for _, p := range rec.Pending {
+		pendingTasks[p.TaskID] = true
+	}
+	projected := make(map[string]bool, len(rec.Attempts))
+	for _, att := range rec.Attempts {
+		state := "running"
+		switch att.Status {
+		case runstore.StatusCompleted:
+			state = "done"
+		case runstore.StatusAwaitingApproval:
+			state = "awaiting-approval"
+		case runstore.StatusFailed, runstore.StatusNeedsHuman:
+			state = "failed"
+		}
+		if pendingTasks[att.TaskID] {
+			state = "awaiting-approval"
+		}
+		projected[att.TaskID] = true
+		oc.registry.SetSubGoal(rec.GoalID, orchestrator.SubGoalProgress{
+			Name:   att.TaskID,
+			Recipe: recipeByTask[att.TaskID],
+			State:  state,
+		})
+	}
+	for _, p := range rec.Pending {
+		if projected[p.TaskID] {
+			continue
+		}
+		oc.registry.SetSubGoal(rec.GoalID, orchestrator.SubGoalProgress{
+			Name:   p.TaskID,
+			Recipe: recipeByTask[p.TaskID],
+			State:  "awaiting-approval",
+		})
+	}
+}
+
+func (oc orchestrateConfig) runRehydratedApprovalActor(ctx context.Context, goal supervisor.Task, mailbox chan supervisor.Message, mailboxes *commandMailboxes, admit chan struct{}, wg *sync.WaitGroup, shutdown <-chan struct{}) {
+	settled := make(chan struct{})
+	close(settled)
+	a := &goalActor{
+		oc:               oc,
+		goal:             goal,
+		mailbox:          mailbox,
+		mailboxes:        mailboxes,
+		admit:            admit,
+		wg:               wg,
+		shutdown:         shutdown,
+		initialAdmitHeld: false,
+		manageAdmit:      true,
+		beginDone:        settled,
+		handleDone:       settled,
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		a.drainPostHandle(ctx)
+	}()
+}
+
+func (oc orchestrateConfig) runRehydratedRunningActor(ctx context.Context, rec runstore.Record, goal supervisor.Task, mailbox chan supervisor.Message, mailboxes *commandMailboxes, admit chan struct{}, wg *sync.WaitGroup, shutdown <-chan struct{}) {
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+
+		select {
+		case admit <- struct{}{}:
+		case <-ctx.Done():
+			oc.registry.SetStateIfNotCancelled(rec.GoalID, orchestrator.StateFailed)
+			return
+		}
+
+		settled := make(chan struct{})
+		close(settled)
+		handleDone := make(chan struct{})
+		a := &goalActor{
+			oc:               oc,
+			goal:             goal,
+			mailbox:          mailbox,
+			mailboxes:        mailboxes,
+			admit:            admit,
+			wg:               wg,
+			shutdown:         shutdown,
+			initialAdmitHeld: true,
+			manageAdmit:      true,
+			beginDone:        settled,
+			handleDone:       handleDone,
+		}
+		defer a.releaseInitialAdmit()
+
+		var drainWG sync.WaitGroup
+		if mailbox != nil {
+			drainWG.Add(1)
+			go func() {
+				defer drainWG.Done()
+				a.drainCommands(ctx, handleDone, nil)
+			}()
+		}
+
+		if oc.orch != nil {
+			if _, err := oc.orch.ResumeFromRecord(ctx, rec); err != nil && ctx.Err() == nil {
+				oc.registry.SetStateIfNotCancelled(rec.GoalID, orchestrator.StateFailed)
+				oc.report(ctx, fmt.Sprintf("rehydrate goal %q failed: %v", rec.GoalID, err))
+			}
+		}
+
+		a.releaseInitialAdmit()
+		close(handleDone)
+		drainWG.Wait()
+	}()
 }

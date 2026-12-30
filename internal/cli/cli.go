@@ -246,6 +246,7 @@ func printUsage(w io.Writer) {
 	write(w, `Usage:
   agent-builder run
   agent-builder orchestrate
+  agent-builder daemon
   agent-builder ask [--entry <id>] <prompt>
   agent-builder version
   agent-builder verify <repo>
@@ -254,6 +255,7 @@ func printUsage(w io.Writer) {
 Subcommands:
   run                   dispatch one supervisor loop
   orchestrate           drive the Tier-1 orchestrator: goal-intake -> plan -> N workers
+  daemon                run the long-lived control-plane daemon (lock, signals, scheduler, rehydration)
   ask                   ask a brain a question (single-shot, non-coding) and print the answer
   version               print the agent-builder version
   verify <repo>         run the verification gate against a repo
