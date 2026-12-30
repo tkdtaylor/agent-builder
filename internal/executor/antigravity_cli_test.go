@@ -169,7 +169,7 @@ func TestAntigravitySubscriptionModeRunsHeadless(t *testing.T) {
 	if !strings.Contains(payload, "Worktree:") {
 		t.Fatalf("--print value does not contain worktree section: %q", payload)
 	}
-	if !strings.Contains(payload, "--model "+modelID) {
+	if !strings.Contains(payload, "--model "+sandbox.ShellQuote(modelID)) {
 		t.Fatalf("--model %s not found in payload: %q", modelID, payload)
 	}
 	if !strings.Contains(payload, "--add-dir "+sandbox.ShellQuote(worktree)) {

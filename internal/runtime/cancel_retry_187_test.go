@@ -36,13 +36,13 @@ type recordingStatusWriter187 struct {
 	needsHumanWrites int
 }
 
-func (w *recordingStatusWriter187) WriteStatus(taskID string, status tasksource.WritableStatus) (tasksource.StatusWriteResult, error) {
+func (w *recordingStatusWriter187) WriteStatus(_ string, status tasksource.WritableStatus) (tasksource.StatusWriteResult, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if status == tasksource.WritableStatusNeedsHuman {
 		w.needsHumanWrites++
 	}
-	return tasksource.StatusWriteResult{TaskID: taskID, NewStatus: string(status)}, nil
+	return tasksource.StatusWriteResult{}, nil
 }
 
 func (w *recordingStatusWriter187) countNeedsHuman() int {
