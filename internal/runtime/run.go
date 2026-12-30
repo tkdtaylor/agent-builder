@@ -117,6 +117,7 @@ type Config struct {
 	AuditBin         string
 	RunTimeout       time.Duration
 	MaxAttempts      int
+	MaxAttemptsSet   bool
 	PublishRemote    string
 	GitCLI           string
 	GitHubCLI        string
@@ -301,26 +302,8 @@ func configFromEnvWithSource(getenv func(string) string, src secrets.SecretSourc
 		return Config{}, missingConfig(EnvWorktree)
 	}
 
-	// Check if all enabled registry entries are local (SecretRef == "").
-	// If so, skip the cloud-credential check; pure-local operators do not need ANTHROPIC_API_KEY.
-	allLocal := false
-	entries, err := registry.LoadFromEnv()
-	if err == nil && len(entries) > 0 {
-		// Check if all enabled entries have empty SecretRef (local entries).
-		allLocal = true
-		for _, entry := range entries {
-			if entry.SecretRef != "" {
-				allLocal = false
-				break
-			}
-		}
-	}
-	// If registry.LoadFromEnv fails or returns no entries, enforce the cloud-credential check
-	// (fail-closed: no evidence of a local-only config).
-
-	// Require at least one credential (OAuth token or API key), unless all entries are local or completer mode.
-	if !isCompleter && !allLocal && strings.TrimSpace(config.ClaudeToken) == "" && strings.TrimSpace(config.ClaudeOAuthToken) == "" {
-		return Config{}, fmt.Errorf("run config: missing at least one of %s or %s", executor.ClaudeCLIAuthEnv, executor.ClaudeCLIOAuthEnv)
+	if err := resolveAndValidateCredentials(getenv, src, &config, isCompleter); err != nil {
+		return Config{}, err
 	}
 	if config.PublishRemote == "" {
 		if isCompleter {
@@ -348,7 +331,11 @@ func configFromEnvWithSource(getenv func(string) string, src secrets.SecretSourc
 	if err != nil {
 		return Config{}, fmt.Errorf("run config: invalid %s %q: %w", EnvMaxAttempts, attemptsRaw, err)
 	}
+	if attempts < 0 {
+		return Config{}, fmt.Errorf("run config: invalid %s %q: %w", EnvMaxAttempts, attemptsRaw, agentloop.ErrNegativeMaxAttempts)
+	}
 	config.MaxAttempts = attempts
+	config.MaxAttemptsSet = true
 
 	if allowlistFile := cleanPath(getenv(EnvEgressAllowlistFile)); allowlistFile != "" {
 		entries, err := parseEgressAllowlistFile(allowlistFile)
@@ -359,6 +346,64 @@ func configFromEnvWithSource(getenv func(string) string, src secrets.SecretSourc
 	}
 
 	return config, nil
+}
+
+// resolveAndValidateCredentials enforces the runtime provider-credential contract:
+//   - Chains DiskOAuthSecretSource (via getenv("HOME")) as a fallback when Claude
+//     credentials are needed and both env vars are empty.
+//   - Skips the Anthropic-token requirement whenever at least one enabled registry
+//     entry is local/subscription (SecretRef == "") or is a non-Claude cloud entry
+//     whose required SecretRef resolves via src.NamedProviderToken (or Vault).
+func resolveAndValidateCredentials(getenv func(string) string, src secrets.SecretSource, config *Config, isCompleter bool) error {
+	entries, regErr := registry.LoadFromGetenv(getenv)
+	hasEntries := regErr == nil && len(entries) > 0
+
+	needsClaude := !hasEntries
+	hasSatisfiedNonClaudeOrLocal := false
+	var missingNamedSecretErr error
+
+	if hasEntries {
+		for _, entry := range entries {
+			if entry.SecretRef == "" {
+				hasSatisfiedNonClaudeOrLocal = true
+				continue
+			}
+			if entry.Harness == registry.HarnessClaudeCLI {
+				needsClaude = true
+				continue
+			}
+			if config.VaultBin != "" {
+				hasSatisfiedNonClaudeOrLocal = true
+				continue
+			}
+			if _, err := src.NamedProviderToken(entry.SecretRef); err == nil {
+				hasSatisfiedNonClaudeOrLocal = true
+			} else if missingNamedSecretErr == nil {
+				envVarName := secrets.EnvSecretPrefix + strings.ToUpper(strings.ReplaceAll(entry.SecretRef, "-", "_"))
+				missingNamedSecretErr = fmt.Errorf("run config: missing secret %s for enabled entry %q", envVarName, entry.ID)
+			}
+		}
+	}
+
+	if needsClaude && strings.TrimSpace(config.ClaudeToken) == "" && strings.TrimSpace(config.ClaudeOAuthToken) == "" {
+		diskSrc := secrets.NewDiskOAuthSecretSourceWithHome(getenv("HOME"))
+		chained := secrets.NewChainedSecretSource(src, diskSrc)
+		config.ClaudeToken, config.ClaudeOAuthToken = chained.ProviderToken()
+	}
+
+	if isCompleter || hasSatisfiedNonClaudeOrLocal {
+		return nil
+	}
+	if needsClaude {
+		if strings.TrimSpace(config.ClaudeToken) == "" && strings.TrimSpace(config.ClaudeOAuthToken) == "" {
+			return fmt.Errorf("run config: missing at least one of %s or %s", executor.ClaudeCLIAuthEnv, executor.ClaudeCLIOAuthEnv)
+		}
+		return nil
+	}
+	if missingNamedSecretErr != nil {
+		return missingNamedSecretErr
+	}
+	return nil
 }
 
 // init registers the coding-agent recipe at startup.
@@ -729,7 +774,7 @@ var buildExecutorForEntry = func(entry registry.RegistryEntry, config Config) (s
 		}), nil
 	}
 
-	src := secrets.NewEnvSecretSource()
+	src := secrets.NewChainedSecretSource(secrets.NewEnvSecretSource(), secrets.NewDiskOAuthSecretSource())
 	switch entry.Harness {
 	case registry.HarnessClaudeCLI:
 		return executor.NewClaudeCLIFromEntry(entry, src, config.Worktree).WithSandboxRunner(config.sandboxRunner), nil
@@ -942,7 +987,7 @@ func Run(ctx context.Context, config Config, stdout io.Writer) error {
 	if config.RecipeName == "" {
 		config.RecipeName = "coding-agent"
 	}
-	if config.MaxAttempts <= 0 {
+	if config.MaxAttempts == 0 && !config.MaxAttemptsSet {
 		config.MaxAttempts = 1
 	}
 
@@ -1621,7 +1666,15 @@ func (s *envFuncSecretSource) PublisherTokens() (gitToken, githubToken string) {
 }
 
 func (s *envFuncSecretSource) NamedProviderToken(ref string) (string, error) {
-	return "", secrets.ErrSecretNotFound
+	if strings.TrimSpace(ref) == "" {
+		return "", secrets.ErrSecretNotFound
+	}
+	envVarName := secrets.EnvSecretPrefix + strings.ToUpper(strings.ReplaceAll(ref, "-", "_"))
+	token := strings.TrimSpace(s.getenv(envVarName))
+	if token == "" {
+		return "", secrets.ErrSecretNotFound
+	}
+	return token, nil
 }
 
 type sandboxBox struct {

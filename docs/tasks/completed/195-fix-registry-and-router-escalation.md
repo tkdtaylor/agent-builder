@@ -2,7 +2,7 @@
 
 **Project:** agent-builder
 **Created:** 2026-12-30
-**Status:** ready
+**Status:** completed
 **Model tier:** balanced
 
 ## Goal
@@ -27,7 +27,7 @@ Support deterministic custom registry entries and `_HARNESS` configuration in `r
 ## Readiness gate
 
 - [x] Test spec `docs/tasks/test-specs/195-fix-registry-and-router-escalation-test-spec.md` exists
-- [ ] Task 188 merged
+- [x] Task 188 merged
 
 ## Implementation outline
 
@@ -45,10 +45,10 @@ Support deterministic custom registry entries and `_HARNESS` configuration in `r
 
 ## Acceptance criteria
 
-- [ ] [REQ-195-01] TC-195-01/02: `LoadFromEnv` discovers custom entries deterministically, honors `_HARNESS`, treats `0`/`no`/`off` as disabled, and rejects negative fields and zero-window budgets.
-- [ ] [REQ-195-02] TC-195-03/04: Quality escalation climbs `CapabilityTier` without descending, sub-limit `Usage` resets after `Budget.Window`, and dead `ResolveExecutor` is removed.
-- [ ] [REQ-195-03] TC-195-05/06: `ConfigFromEnv` accepts `codex`-only registries and disk OAuth tokens, and `AGENT_BUILDER_MAX_ATTEMPTS=0` escalates immediately with 0 executor attempts.
-- [ ] [REQ-195-04] TC-195-07: `-race` suite and `make check` pass.
+- [x] [REQ-195-01] TC-195-01/02: `LoadFromEnv` discovers custom entries deterministically, honors `_HARNESS`, treats `0`/`no`/`off` as disabled, and rejects negative fields and zero-window budgets.
+- [x] [REQ-195-02] TC-195-03/04: Quality escalation climbs `CapabilityTier` without descending, sub-limit `Usage` resets after `Budget.Window`, and dead `ResolveExecutor` is removed.
+- [x] [REQ-195-03] TC-195-05/06: `ConfigFromEnv` accepts `codex`-only registries and disk OAuth tokens, and `AGENT_BUILDER_MAX_ATTEMPTS=0` escalates immediately with 0 executor attempts.
+- [x] [REQ-195-04] TC-195-07: `-race` suite and `make check` pass.
 
 ## Verification plan
 

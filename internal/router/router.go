@@ -109,6 +109,8 @@ type Router struct {
 	mu              sync.Mutex
 	catalog         *registry.Catalog
 	escalated       map[string]bool
+	hasFailedTier   bool
+	maxFailedTier   int
 	dispatches      map[string]int
 	forcedExhausted map[string]registry.Availability
 	clock           Clock
@@ -136,18 +138,27 @@ func NewWithClock(catalog *registry.Catalog, clock Clock, cooldown time.Duration
 	}
 }
 
-// tryAutoRecover checks whether an exhausted entry's ResetAt has passed and,
-// if so, flips it back to available and resets its Usage tally. Called at the
-// start of Select for every entry that is currently exhausted, so recovery is
-// automatic (no manual intervention) once the clock passes ResetAt.
-// Caller must hold r.mu.
+// tryAutoRecover checks whether an exhausted entry's ResetAt has passed or a
+// sub-limit entry's rolling Budget.Window has elapsed from WindowStart, and if
+// so resets Usage and WindowStart (and restores AvailStatusAvailable when
+// exhausted). Caller must hold r.mu.
 func (r *Router) tryAutoRecover(e registry.RegistryEntry) registry.RegistryEntry {
-	if e.Availability.Status != registry.AvailStatusExhausted {
+	now := r.clock.Now()
+	if e.Availability.Status == registry.AvailStatusExhausted {
+		if now.After(e.Availability.ResetAt) {
+			e.Usage = 0
+			e.WindowStart = time.Time{}
+			e.Availability = registry.Availability{Status: registry.AvailStatusAvailable}
+			delete(r.dispatches, e.ID)
+			delete(r.forcedExhausted, e.ID)
+			r.catalog.UpdateEntry(e)
+		}
 		return e
 	}
-	if r.clock.Now().After(e.Availability.ResetAt) {
+	if !e.IsUnlimited() && e.Budget.Window > 0 && !e.WindowStart.IsZero() && now.Sub(e.WindowStart) >= e.Budget.Window {
 		e.Usage = 0
-		e.Availability = registry.Availability{Status: registry.AvailStatusAvailable}
+		e.WindowStart = time.Time{}
+		delete(r.dispatches, e.ID)
 		r.catalog.UpdateEntry(e)
 	}
 	return e
@@ -156,12 +167,18 @@ func (r *Router) tryAutoRecover(e registry.RegistryEntry) registry.RegistryEntry
 // Select returns the cheapest eligible entry for the dispatch.
 //
 // An entry is eligible when it (a) meets the capability floor
-// (CapabilityTier >= spec.MinCapability), (b) is currently available
-// (Availability.Status == AvailStatusAvailable), with automatic recovery when
-// now > ResetAt, and (c) has not already been escalated past via OnGateFailure
-// in this dispatch.
+// (CapabilityTier >= max(spec.MinCapability, maxFailedTier)), (b) is currently
+// available (Availability.Status == AvailStatusAvailable), with automatic
+// recovery when now > ResetAt and rolling sub-limit window reset when
+// now.Sub(WindowStart) >= Budget.Window, and (c) has not already been escalated
+// past via OnGateFailure in this dispatch.
 //
-// Among eligible entries the cheapest CostWeight wins. Ties break by the soft
+// When quality escalation is active (at least one catalog entry recorded via
+// OnGateFailure), Select prefers entries with CapabilityTier > maxFailedTier,
+// falling back to CapabilityTier == maxFailedTier only if no higher-tier entry
+// is eligible, and never descending below maxFailedTier.
+//
+// Among candidate entries the cheapest CostWeight wins. Ties break by the soft
 // sensitivity hint (a sensitive hint prefers a local entry, one with no
 // SecretRef and zero Budget), then by stable entry ID for determinism. The hint
 // never excludes an otherwise-eligible entry.
@@ -171,15 +188,21 @@ func (r *Router) Select(spec RoutingSpec) (registry.RegistryEntry, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	minTier := spec.MinCapability
+	if r.hasFailedTier && r.maxFailedTier > minTier {
+		minTier = r.maxFailedTier
+	}
+
 	eligible := make([]registry.RegistryEntry, 0)
 	for _, e := range r.catalog.ListEntries() {
-		// Auto-recover exhausted entries whose ResetAt has passed.
+		// Auto-recover exhausted entries whose ResetAt has passed and reset
+		// sub-limit Usage when the rolling Budget.Window has elapsed.
 		e = r.tryAutoRecover(e)
 
 		if r.escalated[e.ID] {
 			continue
 		}
-		if e.CapabilityTier < spec.MinCapability {
+		if e.CapabilityTier < minTier {
 			continue
 		}
 		if e.Availability.Status != registry.AvailStatusAvailable {
@@ -189,6 +212,18 @@ func (r *Router) Select(spec RoutingSpec) (registry.RegistryEntry, error) {
 	}
 	if len(eligible) == 0 {
 		return registry.RegistryEntry{}, ErrNoEligibleExecutor
+	}
+
+	if r.hasFailedTier {
+		higher := make([]registry.RegistryEntry, 0, len(eligible))
+		for _, e := range eligible {
+			if e.CapabilityTier > r.maxFailedTier {
+				higher = append(higher, e)
+			}
+		}
+		if len(higher) > 0 {
+			eligible = higher
+		}
 	}
 
 	sort.SliceStable(eligible, func(i, j int) bool {
@@ -225,9 +260,9 @@ func isLocal(e registry.RegistryEntry) bool {
 }
 
 // OnGateFailure records that the entry produced a gate-failing branch on this
-// dispatch. It is the QUALITY axis: the next Select skips this entry and returns
-// the next-stronger eligible entry (selection naturally climbs because the
-// failed entry, typically the cheapest, is removed from the eligible set).
+// dispatch. It is the QUALITY axis: subsequent Select calls skip this entry,
+// prefer entries with CapabilityTier > maxFailedTier (falling back to same-tier
+// only when no higher tier is eligible), and never descend below maxFailedTier.
 // Once every eligible entry has gate-failed, Select returns ErrNoEligibleExecutor.
 //
 // This does NOT touch the entry's availability - a gate failure is a quality
@@ -237,6 +272,12 @@ func (r *Router) OnGateFailure(entryID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.escalated[entryID] = true
+	if entry, ok := r.catalog.LookupEntry(entryID); ok {
+		if !r.hasFailedTier || entry.CapabilityTier > r.maxFailedTier {
+			r.maxFailedTier = entry.CapabilityTier
+			r.hasFailedTier = true
+		}
+	}
 }
 
 // ResetEscalation clears the per-dispatch gate-failure set so a new dispatch
@@ -247,6 +288,8 @@ func (r *Router) ResetEscalation() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.escalated = make(map[string]bool)
+	r.hasFailedTier = false
+	r.maxFailedTier = 0
 }
 
 // OnQuotaExhausted marks the entry exhausted until resetAt. It is the
@@ -279,8 +322,10 @@ func (r *Router) OnQuotaExhausted(entryID string, resetAt time.Time) {
 }
 
 // RecordDispatch increments the Usage tally for the named entry. When Usage
-// reaches or exceeds Budget.Limit, the entry is proactively marked exhausted
-// with ResetAt = now + Budget.Window, so subsequent Select calls skip it.
+// transitions from 0 (or WindowStart is unset), WindowStart is recorded as now
+// so sub-limit Usage resets once Budget.Window elapses. When Usage reaches or
+// exceeds Budget.Limit, the entry is proactively marked exhausted with
+// ResetAt = now + Budget.Window, so subsequent Select calls skip it.
 //
 // A local entry (Budget.Limit == 0) is never marked exhausted and its Usage is
 // never incremented - it is the always-available quota-free backstop (REQ-093-05).
@@ -298,12 +343,17 @@ func (r *Router) RecordDispatch(entryID string) {
 		// Local entry: never increment or exhaust.
 		return
 	}
+	entry = r.tryAutoRecover(entry)
+	now := r.clock.Now()
+	if entry.Usage == 0 || entry.WindowStart.IsZero() {
+		entry.WindowStart = now
+	}
 	entry.Usage++
 	r.dispatches[entryID]++
 	if entry.Usage >= entry.Budget.Limit {
 		entry.Availability = registry.Availability{
 			Status:  registry.AvailStatusExhausted,
-			ResetAt: r.clock.Now().Add(entry.Budget.Window),
+			ResetAt: now.Add(entry.Budget.Window),
 		}
 	}
 	r.catalog.UpdateEntry(entry)
@@ -351,8 +401,8 @@ func (r *Router) OnRateLimit(entryID string, retryAfterHeader string) {
 }
 
 // quotaState is the on-disk JSON representation of per-entry quota state. Only
-// Usage and Availability are persisted - the static config fields (Harness,
-// Budget, etc.) come from the registry on load.
+// Usage, WindowStart, and Availability are persisted - the static config fields
+// (Harness, Budget, etc.) come from the registry on load.
 type quotaState struct {
 	// Entries maps entry ID -> saved per-entry state.
 	Entries map[string]entryState `json:"entries"`
@@ -360,6 +410,7 @@ type quotaState struct {
 
 type entryState struct {
 	Usage       int       `json:"usage"`
+	WindowStart time.Time `json:"window_start,omitempty"`
 	Exhausted   bool      `json:"exhausted"`
 	ResetAt     time.Time `json:"reset_at,omitempty"`
 	AvailStatus string    `json:"avail_status"`
@@ -374,6 +425,7 @@ func (r *Router) snapshotQuotaState() quotaState {
 	for _, e := range r.catalog.ListEntries() {
 		state.Entries[e.ID] = entryState{
 			Usage:       e.Usage,
+			WindowStart: e.WindowStart,
 			Exhausted:   e.Availability.Status == registry.AvailStatusExhausted,
 			ResetAt:     e.Availability.ResetAt,
 			AvailStatus: string(e.Availability.Status),
@@ -506,10 +558,20 @@ func (r *Router) MergeAndSaveState(path string) error {
 				Usage:       0,
 				AvailStatus: string(registry.AvailStatusAvailable),
 			}
+		} else if !e.IsUnlimited() && e.Budget.Window > 0 && !es.WindowStart.IsZero() && now.Sub(es.WindowStart) >= e.Budget.Window {
+			es.Usage = 0
+			es.WindowStart = time.Time{}
 		}
 
 		if !e.IsUnlimited() {
 			if delta := r.dispatches[e.ID]; delta > 0 {
+				if es.Usage == 0 || es.WindowStart.IsZero() {
+					if !e.WindowStart.IsZero() && (e.Budget.Window <= 0 || now.Sub(e.WindowStart) < e.Budget.Window) {
+						es.WindowStart = e.WindowStart
+					} else {
+						es.WindowStart = now
+					}
+				}
 				es.Usage += delta
 				if es.Usage >= e.Budget.Limit {
 					if es.AvailStatus != string(registry.AvailStatusExhausted) {
@@ -530,6 +592,7 @@ func (r *Router) MergeAndSaveState(path string) error {
 
 		merged.Entries[e.ID] = es
 		e.Usage = es.Usage
+		e.WindowStart = es.WindowStart
 		e.Availability = registry.Availability{
 			Status:  registry.AvailStatus(es.AvailStatus),
 			ResetAt: es.ResetAt,
@@ -545,10 +608,10 @@ func (r *Router) MergeAndSaveState(path string) error {
 	return nil
 }
 
-// LoadState restores Usage and Availability for all entries from the plain-text
-// (JSON) file at path. A corrupted or malformed file returns a descriptive error
-// - it is never silently treated as a zero-value reset (fail loud on state
-// corruption, per REQ-093-04).
+// LoadState restores Usage, WindowStart, and Availability for all entries from
+// the plain-text (JSON) file at path. A corrupted or malformed file returns a
+// descriptive error - it is never silently treated as a zero-value reset (fail
+// loud on state corruption, per REQ-093-04).
 //
 // Entry IDs present in the file but not in the catalog are silently skipped.
 // Entry IDs in the catalog but not in the file retain their current in-memory
@@ -572,6 +635,7 @@ func (r *Router) LoadState(path string) error {
 			continue
 		}
 		entry.Usage = saved.Usage
+		entry.WindowStart = saved.WindowStart
 		avail := registry.AvailStatus(saved.AvailStatus)
 		switch avail {
 		case registry.AvailStatusAvailable, registry.AvailStatusExhausted:

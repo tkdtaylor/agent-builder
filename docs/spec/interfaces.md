@@ -440,9 +440,10 @@ type RegistryEntry struct {
     CostWeight     int
     ModelID        string
     Endpoint       string
-    SecretRef      string  // empty for local entries (no cloud auth)
+    SecretRef      string    // empty for local/subscription entries (no injected cloud key)
     Budget         QuotaBudget
     Usage          int
+    WindowStart    time.Time // start timestamp of the active rolling Budget.Window
     Availability   Availability
 }
 
@@ -457,36 +458,38 @@ func (c *Catalog) UpdateEntry(e RegistryEntry)
 func (c *Catalog) ListEntries() []RegistryEntry
 
 func LoadFromEnv() ([]RegistryEntry, error)
+func LoadFromEnviron(environ []string) ([]RegistryEntry, error)
+func LoadFromGetenv(getenv func(string) string) ([]RegistryEntry, error)
 ```
 
-- **Implementors:** `*registry.Catalog` (in-process catalog); `registry.LoadFromEnv` (env-var loader).
-- **Consumers:** router (task 092), harness adapters (tasks 089–091), dispatcher/runtime wiring.
-- **Stability:** governed by ADR 043 and updated with any task that changes executor registration, entry structure, or env-var config surface.
+- **Implementors:** `*registry.Catalog` (in-process catalog); `registry.LoadFromEnv`, `registry.LoadFromEnviron`, and `registry.LoadFromGetenv` (env-var loaders).
+- **Consumers:** router (task 092), harness adapters (tasks 089-091), dispatcher/runtime wiring.
+- **Stability:** governed by ADR 043 and ADR 067, and updated with any task that changes executor registration, entry structure, or env-var config surface.
 - **Required behavior:**
   - `HarnessDriver` discriminates which harness runs the loop; five values exist (`claude-cli`, `codex-cli`, `gemini-cli` (deprecated), `antigravity-cli`, `ollama-native`). The three live brains are `claude-cli`, `antigravity-cli` (`agy`), and `ollama-native`.
   - `String()` returns human-readable harness names.
-  - `TranslationProxySeam` is a named constant identifying the local-entry pattern: local model → translation proxy (LiteLLM / claude-code-router) → Claude CLI redirected via `ANTHROPIC_BASE_URL`. Consumers may reference this constant for documentation or routing logic.
-  - `QuotaBudget` with `Limit == 0` means unlimited (no cap). Non-zero limit caps dispatches over the rolling window.
+  - `TranslationProxySeam` is a named constant identifying the local-entry pattern: local model -> translation proxy (LiteLLM / claude-code-router) -> Claude CLI redirected via `ANTHROPIC_BASE_URL`. Consumers may reference this constant for documentation or routing logic.
+  - `QuotaBudget` with `Limit == 0` means unlimited (no cap). Non-zero limit caps dispatches over the rolling positive `Window`.
   - `IsUnlimited()` returns `true` when `Budget.Limit == 0`. Local entries always have `Limit == 0` and are therefore always unlimited; the router must never mark an unlimited entry as exhausted.
-  - `Availability` tracks whether an entry can be selected (`available`) or must be skipped until `ResetAt` (`exhausted`). Mutable state owned by the router.
-  - `RegistryEntry` is a value type: all fields are directly accessible. `SecretRef` is empty for local entries (translation-proxy mode; no cloud auth needed).
+  - `Availability` tracks whether an entry can be selected (`available`) or must be skipped until `ResetAt` (`exhausted`). Mutable state (`Usage`, `WindowStart`, `Availability`) is owned by the router.
+  - `RegistryEntry` is a value type: all fields are directly accessible. `SecretRef` is empty for local and subscription/OAuth entries.
   - `NewCatalog()` creates an empty, thread-safe catalog.
   - `RegisterEntry` adds an entry; panics if an entry with the same ID already exists.
   - `LookupEntry(id)` retrieves an entry by ID; returns `(RegistryEntry{}, false)` if not found. Empty ID returns `(_, false)`.
-  - `UpdateEntry(e)` replaces an existing entry in place, preserving its position in the stable order; a no-op when `e.ID` is not present. This is the seam the router uses to mutate an entry's router-owned `Availability`/`Usage` state (ADR 043).
+  - `UpdateEntry(e)` replaces an existing entry in place, preserving its position in the stable order; a no-op when `e.ID` is not present. This is the seam the router uses to mutate an entry's router-owned `Availability`/`Usage`/`WindowStart` state (ADR 043).
   - `ListEntries()` returns all entries in stable, deterministic (insertion) order.
-  - `LoadFromEnv()` parses well-known env-var prefixes (`AGENT_BUILDER_REGISTRY_<ID>_*`) and returns enabled entries. For local entries (`local-qwen`, `local`), `SECRET_REF` is optional (empty is valid). For cloud entries, missing required fields or non-integer tier/cost/budget values return a descriptive error.
+  - `LoadFromEnv()` (and `LoadFromEnviron` / `LoadFromGetenv`) scans `AGENT_BUILDER_REGISTRY_<ID>_ENABLED` prefixes for both custom and well-known entry IDs, normalizes `<ID>` (`_` -> `-` lowercase), sorts enabled entries lexicographically by ID, parses `ENABLED` strictly (`1`/`true`/`yes`/`on` enabled; `""`/`0`/`false`/`no`/`off` disabled; any other string errors), resolves `AGENT_BUILDER_REGISTRY_<ID>_HARNESS` (falling back to well-known defaults when omitted on well-known IDs, required for custom IDs), rejects negative `CAPABILITY_TIER`/`COST_WEIGHT`/`BUDGET_LIMIT`/`BUDGET_WINDOW` values, and requires `BUDGET_WINDOW > 0` whenever `BUDGET_LIMIT > 0` (task 195).
 
 ### Interface: model router (`internal/router`)
 
 The capability/cost-first model router (ADR 043). It lives on the executor side of
-the supervisor injection boundary — a sibling of `internal/executor` that imports
-`internal/registry` and `internal/executor`. `internal/supervisor` imports neither
-the router nor the registry (F-003; enforced by `make fitness-supervisor-isolation`).
+the supervisor injection boundary and imports only `internal/registry` plus stdlib.
+`internal/supervisor` imports neither the router nor the registry (F-003; enforced by
+`make fitness-supervisor-isolation`).
 
-Router state (Usage + Availability) is held in memory and optionally persisted to a
-plain-text (JSON) file via `SaveState`/`LoadState`. The router accepts an injected
-`Clock` seam for deterministic time-based tests.
+Router state (`Usage`, `WindowStart`, `Availability`) is held in memory and optionally
+persisted to a plain-text (JSON) file via `SaveState`/`MergeAndSaveState`/`LoadState`.
+The router accepts an injected `Clock` seam for deterministic time-based tests.
 
 ```go
 // Clock is the time-source seam. The production clock calls time.Now(); tests
@@ -530,8 +533,9 @@ func (r *Router) OnGateFailure(entryID string)
 func (r *Router) ResetEscalation()
 func (r *Router) OnQuotaExhausted(entryID string, resetAt time.Time)
 
-// RecordDispatch increments Usage for the entry. When Usage >= Budget.Limit,
-// marks the entry AvailStatusExhausted with ResetAt = now + Budget.Window.
+// RecordDispatch records WindowStart on the first dispatch of a rolling window
+// and increments Usage for the entry. When Usage >= Budget.Limit, marks the
+// entry AvailStatusExhausted with ResetAt = now + Budget.Window.
 // No-op for local entries (Budget.Limit == 0) and unknown IDs.
 func (r *Router) RecordDispatch(entryID string)
 
@@ -541,8 +545,8 @@ func (r *Router) RecordDispatch(entryID string)
 // No-op for local entries (Budget.Limit == 0) and unknown IDs.
 func (r *Router) OnRateLimit(entryID string, retryAfterHeader string)
 
-// SaveState persists Usage + Availability for all entries to a plain-text (JSON)
-// file at path via an atomic 0600 temp-file + fsync + os.Rename write.
+// SaveState persists Usage + WindowStart + Availability for all entries to a
+// plain-text (JSON) file at path via an atomic 0600 temp-file + fsync + os.Rename write.
 func (r *Router) SaveState(path string) error
 
 // MergeAndSaveState serializes concurrent in-process writers on path, merges this
@@ -550,32 +554,28 @@ func (r *Router) SaveState(path string) error
 // and writes the merged snapshot atomically (0600 temp-file + fsync + os.Rename).
 func (r *Router) MergeAndSaveState(path string) error
 
-// LoadState restores Usage + Availability from a plain-text (JSON) file at path.
-// A corrupted or malformed file returns a descriptive error (not a silent zero value).
-// IDs in the file but absent from the catalog are silently skipped.
+// LoadState restores Usage + WindowStart + Availability from a plain-text (JSON)
+// file at path. A corrupted or malformed file returns a descriptive error (not a
+// silent zero value). IDs in the file but absent from the catalog are silently skipped.
 func (r *Router) LoadState(path string) error
 
-func (r *Router) ResolveExecutor(spec RoutingSpec, secretSource secrets.SecretSource, worktree string) (supervisor.Executor, registry.RegistryEntry, error)
-
 var ErrNoEligibleExecutor error
-var ErrUnknownHarness error
 ```
 
 - **Implementors:** `*router.Router`.
-- **Consumers:** runtime/dispatcher wiring (task 095) resolves a recipe's routing spec to a concrete executor through this router. As of task 160, `runtime.resolveExecutor` **retains** the `*router.Router` it constructs (instead of discarding it after the initial `Select`) and returns it to `runtime.Run`, which builds a router-backed `agentloop.EscalationHook` (`runtime.newRouterEscalationHook`) that drives `OnGateFailure` + `Select` across the bounded retry loop - so a gate-failing attempt climbs the capability ladder on the live `run`/`orchestrate` path rather than blindly retrying the same executor.
+- **Consumers:** runtime/dispatcher wiring (`runtime.resolveExecutor` and `runtime.buildExecutorForEntry`, tasks 095, 160, 195) resolves a recipe's routing spec to a concrete executor through this router across all five harness drivers. `runtime.resolveExecutor` retains the `*router.Router` it constructs and returns it to `runtime.Run`, which builds a router-backed `agentloop.EscalationHook` (`runtime.newRouterEscalationHook`) that drives `OnGateFailure` + `Select` across the bounded retry loop.
 - **Stability:** governed by ADR 043 and ADR 067; updated with any task that changes selection, escalation, or the two-axis fallback model.
 - **Required behavior:**
-  - **Eligibility (hard filters):** an entry is eligible for a dispatch when `CapabilityTier >= spec.MinCapability` AND `Availability.Status == AvailStatusAvailable` AND it has not been escalated past via `OnGateFailure` in the current dispatch. `Sensitivity` is never a hard filter.
-  - **Auto-recovery:** at the start of each `Select`, entries with `Availability.Status == AvailStatusExhausted` and `now > Availability.ResetAt` are automatically flipped to `AvailStatusAvailable` with `Usage` reset to `0`. No manual intervention is required.
-  - **Selection:** `Select` returns the cheapest eligible entry (lowest `CostWeight`). Ties break by the soft sensitivity weight (a `SensitivitySensitive` hint sorts a local entry - `SecretRef == ""` and `IsUnlimited()` - before a non-local one), then by stable entry ID. The hint never excludes an otherwise-eligible entry. Returns `ErrNoEligibleExecutor` when no entry qualifies.
-  - **Gate-failure escalation (quality axis):** `OnGateFailure(entryID)` records the entry in a mutex-guarded escalation set as tried-and-failed for the current dispatch, so the next `Select` returns the next-stronger eligible entry. Once every eligible entry has gate-failed, `Select` returns `ErrNoEligibleExecutor`. Does not touch the entry's availability. `ResetEscalation()` clears this set for a fresh dispatch (availability state is unaffected). This axis is wired into the live retry/escalation hook (`runtime.newRouterEscalationHook`): each failed non-terminal attempt calls `OnGateFailure(currentEntryID)` then re-`Select`s, and when `Select` returns `ErrNoEligibleExecutor` the hook returns the current executor unchanged (graceful degradation), never a hard error out of the retry loop. The escalation set is per-`Router`, and each dispatch (`resolveExecutor` call) gets a fresh `Router`, so state does not leak across independent task dispatches.
+  - **Eligibility (hard filters):** an entry is eligible for a dispatch when `CapabilityTier >= max(spec.MinCapability, maxFailedTier)` AND `Availability.Status == AvailStatusAvailable` AND it has not been escalated past via `OnGateFailure` in the current dispatch. `Sensitivity` is never a hard filter.
+  - **Auto-recovery and rolling window reset:** at the start of each `Select` (and before counting a new `RecordDispatch`), entries with `Availability.Status == AvailStatusExhausted` and `now > Availability.ResetAt` are automatically flipped to `AvailStatusAvailable` with `Usage` and `WindowStart` reset; in addition, sub-limit available entries with `Budget.Window > 0`, non-zero `WindowStart`, and `now.Sub(WindowStart) >= Budget.Window` have `Usage` and `WindowStart` reset to zero (task 195). No manual intervention is required.
+  - **Selection:** `Select` returns the cheapest candidate entry (lowest `CostWeight`). Ties break by the soft sensitivity weight (a `SensitivitySensitive` hint sorts a local entry - `SecretRef == ""` and `IsUnlimited()` - before a non-local one), then by stable entry ID. The hint never excludes an otherwise-eligible entry. Returns `ErrNoEligibleExecutor` when no entry qualifies.
+  - **Gate-failure escalation (quality axis):** `OnGateFailure(entryID)` records the entry in a mutex-guarded escalation set as tried-and-failed for the current dispatch and updates `maxFailedTier` to the highest `CapabilityTier` among gate-failed catalog entries. Subsequent `Select` calls never descend below `maxFailedTier` (`CapabilityTier < maxFailedTier` is excluded even when `spec.MinCapability` is lower) and prefer eligible entries with strictly higher capability (`CapabilityTier > maxFailedTier`), falling back to same-tier entries (`CapabilityTier == maxFailedTier`) only when no higher-tier entry is eligible (task 195). Once every eligible entry has gate-failed, `Select` returns `ErrNoEligibleExecutor`. Does not touch the entry's availability. `ResetEscalation()` clears both the escalation set and `maxFailedTier` for a fresh dispatch (availability state is unaffected). This axis is wired into the live retry/escalation hook (`runtime.newRouterEscalationHook`): each failed non-terminal attempt calls `OnGateFailure(currentEntryID)` then re-`Select`s, and when `Select` returns `ErrNoEligibleExecutor` the hook returns the current executor unchanged (graceful degradation), never a hard error out of the retry loop. The escalation set is per-`Router`, and each dispatch (`resolveExecutor` call) gets a fresh `Router`, so state does not leak across independent task dispatches.
   - **Quota-exhaustion fallback (availability axis):** `OnQuotaExhausted(entryID, resetAt)` marks the entry `AvailStatusExhausted` with the supplied `ResetAt`, removing it from the eligible set so the next `Select` routes sideways to the next cheapest still-available eligible entry at sufficient capability. It does NOT climb the quality ladder. The two axes are independent.
-  - **Proactive budget check:** `RecordDispatch(entryID)` increments the entry's `Usage`. When `Usage >= Budget.Limit`, the entry is proactively marked `AvailStatusExhausted` with `ResetAt = now + Budget.Window`, preventing a wasted dispatch that would only earn a 429. The entry auto-recovers when the clock passes `ResetAt`.
+  - **Proactive budget check:** `RecordDispatch(entryID)` stamps `WindowStart = now` on the first dispatch of a rolling window and increments the entry's `Usage`. When `Usage >= Budget.Limit`, the entry is proactively marked `AvailStatusExhausted` with `ResetAt = now + Budget.Window`, preventing a wasted dispatch that would only earn a 429.
   - **Reactive rate-limit handling:** `OnRateLimit(entryID, retryAfterHeader)` marks the entry `AvailStatusExhausted`. `ResetAt` is derived from the header value (plain integer seconds, e.g. `"60"`) when present and parseable; otherwise the configured cooldown is used.
   - **Quota-free backstop:** `RecordDispatch`, `OnRateLimit`, and `OnQuotaExhausted` are all silent no-ops for an entry with `Budget.Limit == 0` (every local entry - `IsUnlimited()` true) and for an unknown entry ID. A local entry is never marked exhausted.
-  - **State persistence:** `SaveState(path)` writes current `Usage` and `Availability` for all entries atomically via a `0600` temp-file in the target directory + `fsync` + `os.Rename`. `MergeAndSaveState(path)` acquires a process-wide path-keyed mutex, reloads existing on-disk state (if present), applies only the dispatches and exhaustions recorded on `r`, and commits atomically so concurrent in-process workers never drop `Usage` increments or expose torn reads (task 188). `LoadState(path)` restores persisted state; a corrupted or malformed file returns a descriptive error, never a silent zero value.
+  - **State persistence:** `SaveState(path)` writes current `Usage`, `WindowStart`, and `Availability` for all entries atomically via a `0600` temp-file in the target directory + `fsync` + `os.Rename`. `MergeAndSaveState(path)` acquires a process-wide path-keyed mutex, reloads existing on-disk state (if present), expires elapsed windows/cooldowns, applies only the dispatches and exhaustions recorded on `r`, and commits atomically so concurrent in-process workers never drop `Usage` increments or expose torn reads (tasks 188, 195). `LoadState(path)` restores persisted state; a corrupted or malformed file returns a descriptive error, never a silent zero value.
   - **Clock seam:** `New` uses the real wall clock (`time.Now()`). `NewWithClock` takes an explicit `Clock` so tests can inject `FakeClock` and advance time programmatically without `time.Sleep`.
-  - **`ResolveExecutor`:** selects an entry via `Select`, then constructs the concrete `supervisor.Executor` for the entry's harness. As a secondary constructor it resolves **only** the three cloud-CLI drivers (`HarnessClaudeCLI` → `executor.NewClaudeCLIFromEntry`, `HarnessCodexCLI` → `executor.NewCodexCLI`, `HarnessGeminiCLI` → `executor.NewGeminiCLI`); it returns the selected entry alongside the executor so the caller can feed the entry ID back into the fallback hooks. Returns `ErrNoEligibleExecutor` when selection fails, or `ErrUnknownHarness` for any other harness driver — including `HarnessOllamaNative` and `HarnessAntigravityCLI`, which are **not** reachable through `ResolveExecutor`. This is the executor-side boundary: the caller receives a `supervisor.Executor` seam, not a router. **Note:** the live executor-construction path used by both `run` and `orchestrate` is `runtime.buildExecutorForEntry`, which covers all five harness drivers (including `HarnessOllamaNative` and `HarnessAntigravityCLI` / `agy`); `ResolveExecutor` is the secondary constructor and does not.
 
 ### Interface: `supervisor.MessageSource` (typed inbound seam)
 
@@ -1384,6 +1384,7 @@ type Config struct {
 	RunRecordPath    string
 	RunTimeout       time.Duration
 	MaxAttempts      int
+	MaxAttemptsSet   bool
 	PublishRemote    string
 	GitCLI           string
 	GitHubCLI        string
