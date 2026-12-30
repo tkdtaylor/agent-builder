@@ -2,7 +2,7 @@
 
 **Project:** agent-builder
 **Created:** 2026-12-30
-**Status:** ready
+**Status:** completed
 **Model tier:** balanced
 
 ## Goal
@@ -30,9 +30,9 @@ Eliminate `runDaemonWith` and `mergedMessageSource` shutdown deadlocks, support 
 ## Readiness gate
 
 - [x] Test spec `docs/tasks/test-specs/194-fix-daemon-rehydration-and-scheduler-test-spec.md` exists
-- [ ] Task 188 merged
-- [ ] Task 189 merged
-- [ ] Task 193 merged
+- [x] Task 188 merged
+- [x] Task 189 merged
+- [x] Task 193 merged
 
 ## Implementation outline
 
@@ -54,11 +54,11 @@ Eliminate `runDaemonWith` and `mergedMessageSource` shutdown deadlocks, support 
 
 ## Acceptance criteria
 
-- [ ] [REQ-194-01] TC-194-01/02: Scheduled `daemon` survives `/dev/null` stdin EOF, never deadlocks `<-scheduler.Done()` on source error, and shuts down promptly on `SIGTERM` with an idle open stdin pipe.
-- [ ] [REQ-194-02] TC-194-03/04: `Scheduler` skips past-time `at` jobs on startup, honors DST wall-clock hours, fires `every: 1m` 5 times over 5 minutes without jitter skips, and generates unique task IDs.
-- [ ] [REQ-194-03] TC-194-05: Rehydration fails on corrupt journal, runs `StatusRunning` asynchronously, awaits inbound `approve` on `StatusAwaitingApproval`, and leaves `StatusNeedsHuman` parked.
-- [ ] [REQ-194-04] TC-194-06: `--help`, `ask -h`, and `orchestrate -h` match actual subcommands and live brains.
-- [ ] [REQ-194-05] TC-194-07: `-race` suite and `make check` pass.
+- [x] [REQ-194-01] TC-194-01/02: Scheduled `daemon` survives `/dev/null` stdin EOF, never deadlocks `<-scheduler.Done()` on source error, and shuts down promptly on `SIGTERM` with an idle open stdin pipe.
+- [x] [REQ-194-02] TC-194-03/04: `Scheduler` skips past-time `at` jobs on startup, honors DST wall-clock hours, fires `every: 1m` 5 times over 5 minutes without jitter skips, and generates unique task IDs.
+- [x] [REQ-194-03] TC-194-05: Rehydration fails on corrupt journal, runs `StatusRunning` asynchronously, awaits inbound `approve` on `StatusAwaitingApproval`, and leaves `StatusNeedsHuman` parked.
+- [x] [REQ-194-04] TC-194-06: `--help`, `ask -h`, and `orchestrate -h` match actual subcommands and live brains.
+- [x] [REQ-194-05] TC-194-07: `-race` suite and `make check` pass.
 
 ## Verification plan
 

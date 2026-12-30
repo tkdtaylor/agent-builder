@@ -39,9 +39,9 @@ import (
 // EnvPlanner selects the Planner the orchestrate subcommand assembles. Live
 // values: "structured" (default, rule-based StructuredPlanner) and "llm"
 // (LLM-backed LLMPlanner, routes a decomposition prompt through the router/
-// registry path — ollama-native entries only; cloud harnesses fail closed via
-// ErrSingleShotUnsupported). Any other value is a fail-fast configuration error
-// (ExitUsage). Added in task 099; llm branch wired live in task 110 (ADR 053).
+// registry path across live completer harnesses: ollama-native, claude-cli, and
+// antigravity-cli). Any other value is a fail-fast configuration error
+// (ExitUsage). Added in task 099; llm branch wired live in task 110 (ADR 053/059).
 const EnvPlanner = "AGENT_BUILDER_PLANNER"
 
 const (
@@ -263,6 +263,13 @@ type orchestrateConfig struct {
 	// AGENT_BUILDER_RUN_STORE_DIR is set. Held on the config so the daemon (task 174)
 	// can rehydrate in-flight runs at startup. Nil when unset (no durable journaling).
 	runStore runstore.Store
+	// rehydratedRecords holds non-terminal RunStore records loaded at daemon startup
+	// (REQ-194-03) so runControlLoop can wire mailboxes, registry projections, cancel
+	// handles, and non-blocking actors inside the control plane before intake.
+	rehydratedRecords []runstore.Record
+	// rehydratePlans enables startup registration of durable PlanStore pending plans
+	// inside runControlLoop (REQ-194-03).
+	rehydratePlans bool
 }
 
 // assembleOverrides lets tests inject the security-relevant collaborators that the
@@ -830,6 +837,8 @@ func runControlLoop(ctx context.Context, oc orchestrateConfig) error {
 	var wg sync.WaitGroup
 	var srcErr error
 
+	oc.rehydrateStartup(ctx, mailboxes, admit, &wg, shutdown)
+
 	for {
 		msg, ok, err := oc.source.Next()
 		if err != nil {
@@ -1388,7 +1397,7 @@ func inboundFromEnv(ctx context.Context, getenv func(string) string, stdin io.Re
 	choice := strings.TrimSpace(getenv(EnvInbound))
 	switch choice {
 	case "", inboundEnv:
-		return newEnvMessageSource(getenv, stdin), nil, nil
+		return newEnvMessageSourceContext(ctx, getenv, stdin), nil, nil
 
 	case inboundTelegram:
 		src, rep, err := assembleTelegramInbound(ctx, getenv, sink, logger, warnOut)
@@ -1769,7 +1778,7 @@ Required environment:
 
 Optional environment:
   AGENT_BUILDER_INBOUND              "" or "env" (default) | "telegram" (Telegram bot channel)
-  AGENT_BUILDER_PLANNER              "structured" (default) | "llm" (ollama-native; cloud harnesses fail closed)
+  AGENT_BUILDER_PLANNER              "structured" (default) | "llm" (ollama-native, claude-cli, antigravity-cli)
   AGENT_BUILDER_MEMORY_GUARD_BIN     memory-guard binary (else in-memory PlanStore + warning)
   AGENT_BUILDER_POLICY_BIN           policy-engine binary (else all spawns denied)
   AGENT_BUILDER_AUDIT_RECORD         audit chain logfile (shared orchestrator+worker sink)

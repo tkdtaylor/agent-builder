@@ -1,6 +1,9 @@
 package orchestrator
 
-import "sync"
+import (
+	"sort"
+	"sync"
+)
 
 // MemoryPlanStore is the v1 in-memory PlanStore (ADR 046 §3). It holds plans
 // awaiting approval in process memory for the duration of one goal's lifecycle.
@@ -38,4 +41,21 @@ func (s *MemoryPlanStore) Delete(goalID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.plans, goalID)
+}
+
+// PendingPlans returns all plans currently held in the store in deterministic
+// GoalID order.
+func (s *MemoryPlanStore) PendingPlans() []Plan {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	keys := make([]string, 0, len(s.plans))
+	for k := range s.plans {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]Plan, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, s.plans[k])
+	}
+	return out
 }

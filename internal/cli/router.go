@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -13,7 +14,7 @@ import (
 
 // ErrMalformedInput marks a line the local-test grammar could not parse into a
 // valid message (e.g. a `cancel` with no goalID). The control loop treats it as
-// non-fatal — it reports the line gracefully and continues reading — distinct from
+// non-fatal - it reports the line gracefully and continues reading - distinct from
 // a hard source/IO error which drains the plane (ADR 054 §2 fail-loud-but-graceful).
 var ErrMalformedInput = errors.New("orchestrate: malformed input line")
 
@@ -25,7 +26,7 @@ func isParseError(err error) bool {
 
 // envMessageSource is the line-oriented local-test MessageSource (ADR 054 §2). It
 // generalizes the goal-only env/stdin source into the typed message protocol so the
-// operator can drive the whole control plane locally without Telegram — the seam
+// operator can drive the whole control plane locally without Telegram - the seam
 // every L5/L6 verification of the async control plane hangs off.
 //
 // Grammar (one message per line / call):
@@ -53,21 +54,34 @@ func isParseError(err error) bool {
 // (default "goal") and Repo from AGENT_BUILDER_GOAL_REPO, matching the prior
 // envGoalSource contract.
 type envMessageSource struct {
+	ctx    context.Context
 	getenv func(string) string
 
 	mu      sync.Mutex
-	scanner *bufio.Scanner
+	lineCh  <-chan stdinScanResult
 	envSpec string // AGENT_BUILDER_GOAL_SPEC, consumed once if non-empty
 	envID   string
 	envRepo string
 	envDone bool // env spec already delivered (or absent)
-	inited  bool // lazy init guard for scanner + env read
+	inited  bool // lazy init guard for env read
 	stdin   io.Reader
 	autoSeq int // monotonic counter for auto-assigned new-goal IDs from bare stdin lines
 }
 
+type stdinScanResult struct {
+	line string
+	err  error
+}
+
 func newEnvMessageSource(getenv func(string) string, stdin io.Reader) supervisor.MessageSource {
-	return &envMessageSource{getenv: getenv, stdin: stdin}
+	return newEnvMessageSourceContext(context.Background(), getenv, stdin)
+}
+
+func newEnvMessageSourceContext(ctx context.Context, getenv func(string) string, stdin io.Reader) supervisor.MessageSource {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return &envMessageSource{ctx: ctx, getenv: getenv, stdin: stdin}
 }
 
 func (s *envMessageSource) init() {
@@ -81,18 +95,53 @@ func (s *envMessageSource) init() {
 	if s.envSpec == "" {
 		s.envDone = true
 	}
-	if s.stdin != nil {
-		s.scanner = bufio.NewScanner(s.stdin)
+}
+
+func (s *envMessageSource) ensureReaderLocked() {
+	if s.lineCh != nil || s.stdin == nil {
+		return
 	}
+	ch := make(chan stdinScanResult, 1)
+	s.lineCh = ch
+	reader := s.stdin
+	ctx := s.ctx
+	go func() {
+		defer close(ch)
+		scanner := bufio.NewScanner(reader)
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			if line == "" {
+				continue // skip blank lines
+			}
+			select {
+			case ch <- stdinScanResult{line: line}:
+			case <-ctx.Done():
+				return
+			}
+		}
+		if err := scanner.Err(); err != nil {
+			select {
+			case ch <- stdinScanResult{err: err}:
+			case <-ctx.Done():
+			}
+		}
+	}()
 }
 
 // Next returns the next typed message. It is called only by the single control-loop
 // goroutine (no concurrent Next() races - ADR 054 §1); the mutex guards the lazy
-// init + scanner state defensively.
+// init + reader channel state defensively, and stdin blocking unblocks promptly on
+// ctx.Done() (REQ-194-01).
 func (s *envMessageSource) Next() (supervisor.Message, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.init()
+
+	select {
+	case <-s.ctx.Done():
+		return supervisor.Message{}, false, nil
+	default:
+	}
 
 	// 1. The env single-goal spec is delivered first, exactly once.
 	if !s.envDone {
@@ -108,21 +157,24 @@ func (s *envMessageSource) Next() (supervisor.Message, bool, error) {
 		}, true, nil
 	}
 
-	// 2. Then stdin lines, one message per non-blank line.
-	if s.scanner == nil {
+	// 2. Then stdin lines, one message per non-blank line, interruptible by ctx.
+	if s.stdin == nil {
 		return supervisor.Message{}, false, nil
 	}
-	for s.scanner.Scan() {
-		line := strings.TrimSpace(s.scanner.Text())
-		if line == "" {
-			continue // skip blank lines
+	s.ensureReaderLocked()
+
+	select {
+	case <-s.ctx.Done():
+		return supervisor.Message{}, false, nil
+	case res, ok := <-s.lineCh:
+		if !ok {
+			return supervisor.Message{}, false, nil
 		}
-		return parseMessageLine(line, &s.autoSeq)
+		if res.err != nil {
+			return supervisor.Message{}, false, fmt.Errorf("orchestrate: read message from stdin: %w", res.err)
+		}
+		return parseMessageLine(res.line, &s.autoSeq)
 	}
-	if err := s.scanner.Err(); err != nil {
-		return supervisor.Message{}, false, fmt.Errorf("orchestrate: read message from stdin: %w", err)
-	}
-	return supervisor.Message{}, false, nil
 }
 
 // parseMessageLine maps one non-empty line to a typed Message per the ADR 054 §2

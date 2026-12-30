@@ -2,8 +2,10 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/tkdtaylor/agent-builder/internal/executor"
@@ -15,15 +17,29 @@ import (
 // entry (ADR 059). It defaults to executor.CompleterForEntry; tests override it.
 var completerForEntry = executor.CompleterForEntry
 
-// runAsk implements `agent-builder ask [--entry <id>] <prompt>` — the general
+func askUsage(w io.Writer) {
+	write(w, `Usage: agent-builder ask [--entry <id>] <prompt>
+
+Ask a configured registry brain a single-shot (non-coding) question and print
+the answer to stdout. No worktree, verification gate, or git branch is created.
+
+Flags:
+  --entry <id>   registry entry id (brain) to ask; default: router selection
+`)
+}
+
+// runAsk implements `agent-builder ask [--entry <id>] <prompt>` - the general
 // (non-coding) entrypoint. It selects a registry brain, constructs its single-shot
 // Completer, and prints the raw answer to stdout. No worktree, no gate, no branch.
 func runAsk(config Config, args []string) int {
-	fs := flag.NewFlagSet("ask", flag.ContinueOnError)
-	fs.SetOutput(config.Stderr)
+	fs := newFlagSet("ask", config.Stderr)
 	entryID := fs.String("entry", "", "registry entry id (brain) to ask; default: router selection")
 	if err := fs.Parse(args); err != nil {
-		return ExitUsage
+		if errors.Is(err, flag.ErrHelp) {
+			askUsage(config.Stdout)
+			return ExitOK
+		}
+		return usage(config.Stderr, err)
 	}
 
 	prompt := strings.TrimSpace(strings.Join(fs.Args(), " "))

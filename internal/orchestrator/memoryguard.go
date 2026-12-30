@@ -115,6 +115,22 @@ func (s *MemoryGuardPlanStore) Close() error {
 	return s.inner.Close()
 }
 
+// PendingPlans returns every plan currently held in the durable store that passes
+// the memory-guard read-gate (via Get). Denied reads are excluded fail-closed.
+func (s *MemoryGuardPlanStore) PendingPlans() []Plan {
+	if s == nil || s.inner == nil {
+		return nil
+	}
+	keys := s.inner.Keys()
+	out := make([]Plan, 0, len(keys))
+	for _, k := range keys {
+		if plan, ok := s.Get(k); ok {
+			out = append(out, plan)
+		}
+	}
+	return out
+}
+
 // Compile-time assertion: MemoryGuardPlanStore must satisfy the PlanStore interface.
 var _ PlanStore = (*MemoryGuardPlanStore)(nil)
 

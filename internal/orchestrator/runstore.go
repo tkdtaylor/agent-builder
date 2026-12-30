@@ -596,3 +596,63 @@ func (o *Orchestrator) ResumeFromRecord(ctx context.Context, rec runstore.Record
 
 	return o.dispatchSubGoals(ctx, plan, remaining)
 }
+
+type planEnumerator interface {
+	PendingPlans() []Plan
+}
+
+// RestorePendingPlan restores a plan-level awaiting-approval Plan into PlanStore
+// during startup rehydration when PlanStore is in-memory and does not already hold
+// the plan, so an inbound `approve <goalID>` can resume it via ResumeWithFold.
+func (o *Orchestrator) RestorePendingPlan(plan Plan) {
+	if o == nil || plan.GoalID == "" {
+		return
+	}
+	if o.HasPendingPlan(plan.GoalID) {
+		return
+	}
+	o.store.Put(plan)
+	o.setPlanConsumed(plan.GoalID, false)
+}
+
+// PendingPlans returns all unconsumed plans currently held awaiting operator
+// approval in PlanStore.
+func (o *Orchestrator) PendingPlans() []Plan {
+	if o == nil || o.store == nil {
+		return nil
+	}
+	pe, ok := o.store.(planEnumerator)
+	if !ok {
+		return nil
+	}
+	all := pe.PendingPlans()
+	out := make([]Plan, 0, len(all))
+	for _, p := range all {
+		if !o.isPlanConsumed(p.GoalID) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// CancelRecord marks an existing non-terminal RunStore record for goalID as
+// terminal failed on operator cancellation so a later daemon restart does not
+// rehydrate a cancelled goal. Nil RunStore or unknown/terminal goal is a no-op.
+func (o *Orchestrator) CancelRecord(goalID string) {
+	if o == nil || o.runStore == nil {
+		return
+	}
+	o.runStoreMu.Lock()
+	defer o.runStoreMu.Unlock()
+	rec, ok, err := o.runStore.Load(goalID)
+	if err != nil || !ok {
+		return
+	}
+	if rec.Status == runstore.StatusCompleted || rec.Status == runstore.StatusFailed {
+		return
+	}
+	rec.Pending = nil
+	rec.Status = runstore.StatusFailed
+	_ = o.runStore.Save(rec)
+	o.releasePlanPolicy(goalID)
+}

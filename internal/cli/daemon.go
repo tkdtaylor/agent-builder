@@ -85,10 +85,10 @@ func runDaemon(config Config, args []string) int {
 	return runDaemonWith(config, args, ctx, assembleOverrides{ctx: ctx})
 }
 
-// runDaemonWith is the testable core: lock → assemble (reusing assembleOrchestrate
-// unmodified) → rehydrate in-flight runs → runControlLoop under ctx → graceful exit.
+// runDaemonWith is the testable core: lock -> assemble (reusing assembleOrchestrate
+// unmodified) -> rehydrate in-flight runs -> runControlLoop under loopCtx -> exit.
 // The lock is released on EVERY return path (startup error included). ctx is the
-// shutdown context runControlLoop runs under.
+// parent shutdown context runDaemonWith derives loopCtx from.
 func runDaemonWith(config Config, args []string, ctx context.Context, ov assembleOverrides) int {
 	flags := newFlagSet("daemon", config.Stderr)
 	if err := flags.Parse(args); err != nil {
@@ -110,7 +110,13 @@ func runDaemonWith(config Config, args []string, ctx context.Context, ov assembl
 	}
 	defer releaseLock(lockFile, lockPath)
 
-	ov.ctx = ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	loopCtx, cancelLoop := context.WithCancel(ctx)
+	defer cancelLoop()
+
+	ov.ctx = loopCtx
 	oc, cleanup, err := assembleOrchestrate(config, ov)
 	if err != nil {
 		writef(config.Stderr, "error: %v\n", err)
@@ -121,11 +127,10 @@ func runDaemonWith(config Config, args []string, ctx context.Context, ov assembl
 	}
 	defer cleanup()
 
-	// Scheduled goals (ADR 065, task 175): parse the schedule file up front so a
-	// malformed schedule fails fast (ExitUsage) BEFORE the control loop, matching the
-	// fail-fast-before-goal-intake convention. Unset schedule path = no scheduler
-	// (zero goroutines). When set, the scheduler fires goals into the SAME control-loop
-	// intake path via a merged message source (no parallel dispatch).
+	// Scheduled goals (ADR 065, tasks 175 and 194): parse the schedule file up front
+	// so a malformed schedule fails fast (ExitUsage) BEFORE the control loop. Unset
+	// schedule path = no scheduler (zero goroutines). When set, cancelLoop() always
+	// runs before <-scheduler.Done() so primary source errors never deadlock shutdown.
 	if schedPath := strings.TrimSpace(os.Getenv(EnvSchedulePath)); schedPath != "" {
 		entries, perr := ParseScheduleFile(schedPath)
 		if perr != nil {
@@ -136,35 +141,42 @@ func runDaemonWith(config Config, args []string, ctx context.Context, ov assembl
 		scheduler := NewScheduler(entries, realClock{}, func(t supervisor.Task) {
 			select {
 			case schedCh <- supervisor.Message{Kind: supervisor.MsgNewGoal, GoalID: t.ID, Goal: t}:
-			case <-ctx.Done():
+			case <-loopCtx.Done():
 			}
 		})
-		go scheduler.Run(ctx)
+		go scheduler.Run(loopCtx)
 		if daemonOnSchedulerStarted != nil {
 			daemonOnSchedulerStarted()
 		}
-		oc.source = newMergedMessageSource(ctx, oc.source, schedCh)
-		// On shutdown, confirm the scheduler goroutine exited (no leak).
-		defer func() { <-scheduler.Done() }()
+		oc.source = newMergedMessageSource(loopCtx, oc.source, schedCh)
+		defer func() {
+			cancelLoop()
+			<-scheduler.Done()
+		}()
 	}
 
-	// Startup rehydration (task 167/168): resume in-flight runs BEFORE steady state,
-	// so a crash mid-goal is picked back up when the daemon restarts. No-op when no
-	// run journal is configured.
+	// Startup rehydration (tasks 167/168/174/194): inspect in-flight records BEFORE
+	// entering the loop, fail fast on corrupted RunStore state, and hand records to
+	// runControlLoop so StatusRunning, StatusAwaitingApproval, StatusNeedsHuman, and
+	// durable PlanStore pending plans register inside the control plane without
+	// blocking intake.
+	oc.rehydratePlans = true
 	if oc.runStore != nil {
 		records, rerr := orchestrator.RehydrateInFlight(oc.runStore)
-		if rerr == nil {
-			if daemonOnRehydrated != nil {
-				daemonOnRehydrated(records)
-			}
-			for _, rec := range records {
-				_, _ = oc.orch.ResumeFromRecord(ctx, rec)
-			}
+		if rerr != nil {
+			writef(config.Stderr, "error: rehydrate run store: %v\n", rerr)
+			return ExitGeneric
 		}
+		if daemonOnRehydrated != nil {
+			daemonOnRehydrated(records)
+		}
+		oc.rehydratedRecords = records
 	}
 
-	if err := daemonRunLoop(ctx, oc); err != nil {
-		writef(config.Stderr, "error: %v\n", err)
+	loopErr := daemonRunLoop(loopCtx, oc)
+	cancelLoop()
+	if loopErr != nil {
+		writef(config.Stderr, "error: %v\n", loopErr)
 		return ExitGeneric
 	}
 	writef(config.Stdout, "daemon: graceful shutdown complete\n")
