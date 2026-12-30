@@ -1,6 +1,6 @@
 # Test spec — Task 102: Ollama native API client
 
-**Linked task:** `docs/tasks/backlog/102-ollama-native-client.md`
+**Linked task:** [`docs/tasks/completed/102-ollama-native-client.md`](../completed/102-ollama-native-client.md)
 **Written:** 2026-06-28
 **Status:** ready
 

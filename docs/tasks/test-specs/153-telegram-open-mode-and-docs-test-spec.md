@@ -1,7 +1,7 @@
 # Test Spec 153: Telegram `open` mode + mandatory startup WARNING + docs
 
-**Linked task:** [`docs/tasks/backlog/153-telegram-open-mode-and-docs.md`](../backlog/153-telegram-open-mode-and-docs.md)
-**Governing ADR:** [`docs/architecture/decisions/063-telegram-sender-id-channel-auth-modes.md`](../architecture/decisions/063-telegram-sender-id-channel-auth-modes.md)
+**Linked task:** [`docs/tasks/completed/153-telegram-open-mode-and-docs.md`](../completed/153-telegram-open-mode-and-docs.md)
+**Governing ADR:** [`docs/architecture/decisions/063-telegram-sender-id-channel-auth-modes.md`](../../architecture/decisions/063-telegram-sender-id-channel-auth-modes.md)
 **Written:** 2026-07-01
 **Status:** ready for implementation
 

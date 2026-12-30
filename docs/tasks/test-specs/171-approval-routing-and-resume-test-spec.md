@@ -1,6 +1,6 @@
 # Test Spec 171: route pending approvals over the channel; approve/deny resumes or aborts
 
-**Linked task:** [`docs/tasks/backlog/171-approval-routing-and-resume.md`](../backlog/171-approval-routing-and-resume.md)
+**Linked task:** [`docs/tasks/completed/171-approval-routing-and-resume.md`](../completed/171-approval-routing-and-resume.md)
 **Written:** 2026-07-11
 **Status:** ready for implementation
 

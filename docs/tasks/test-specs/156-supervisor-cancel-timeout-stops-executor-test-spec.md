@@ -1,6 +1,6 @@
 # Test Spec 156: wall-clock timeout and cancel actually stop the running executor subprocess
 
-**Linked task:** [`docs/tasks/backlog/156-supervisor-cancel-timeout-stops-executor.md`](../backlog/156-supervisor-cancel-timeout-stops-executor.md)
+**Linked task:** [`docs/tasks/completed/156-supervisor-cancel-timeout-stops-executor.md`](../completed/156-supervisor-cancel-timeout-stops-executor.md)
 **Written:** 2026-07-02
 **Status:** ready for implementation
 

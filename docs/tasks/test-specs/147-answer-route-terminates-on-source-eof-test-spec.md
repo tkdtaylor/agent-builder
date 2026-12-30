@@ -1,6 +1,6 @@
 # Test spec — Task 147: Answer route terminates on source EOF
 
-**Task:** `docs/tasks/backlog/147-answer-route-terminates-on-source-eof.md`
+**Linked task:** [`docs/tasks/completed/147-answer-route-terminates-on-source-eof.md`](../completed/147-answer-route-terminates-on-source-eof.md)
 **Relates to:** ADR 060 §6 (multi-turn answer conversation), ADR 054 (control plane / goal actor). Follows task 141 (which introduced the `StateConversing` linger) and task 146 (whose L6 surfaced this bug).
 
 ## Context

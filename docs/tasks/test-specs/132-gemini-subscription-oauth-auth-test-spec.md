@@ -1,6 +1,6 @@
 # Test spec — Task 132: Gemini subscription/OAuth auth path
 
-**Task:** `docs/tasks/backlog/132-gemini-subscription-oauth-auth.md`
+**Linked task:** [`docs/tasks/completed/132-gemini-subscription-oauth-auth.md`](../completed/132-gemini-subscription-oauth-auth.md)
 **Relates to:** ADR 033 (executor accepts a subscription OAuth credential as an alternative to the
 metered API key — established for Claude); task 090 (the `GeminiCLI` executor, API-key-only).
 

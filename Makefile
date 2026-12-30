@@ -7,9 +7,9 @@ format:
 	gofmt -w .
 
 test:
-	go test ./...
+	go test -race ./...
 
-# Fitness functions — see docs/spec/fitness-functions.md
+# Fitness functions - see docs/spec/fitness-functions.md
 fitness: fitness-no-docker fitness-gate-blocking fitness-supervisor-isolation fitness-orchestrator-no-executor fitness-no-srt fitness-audit-isolation fitness-exec-sandbox-default fitness-policy-isolation fitness-envelope-isolation fitness-worker-transport-isolation fitness-diagrams-render fitness-memoryguard-isolation fitness-runstore-isolation fitness-skill-isolation fitness-no-self-repo-sink fitness-llm-planner-no-executor
 	@echo "All fitness checks passed."
 
@@ -21,7 +21,7 @@ fitness-no-docker:
 	content_pattern="(^|[^[:alnum:]_-])($${word}|$${compose}|$${imagefile})([^[:alnum:]_-]|$$)"; \
 	matches=$$( \
 		find . \
-			\( -path './.git' -o -path './.claude' -o -path './.codex' -o -path './.agents' -o -path './vendor' -o -path './node_modules' -o -path './containment' \) -prune -o \
+			\( -path './.git' -o -path './.claude' -o -path './.codex' -o -path './.agents' -o -path './.gemini' -o -path './vendor' -o -path './node_modules' -o -path './containment' \) -prune -o \
 			-type f \
 			! -path './docs/tasks/*' \
 			! -path './docs/plans/*' \
@@ -54,9 +54,11 @@ fitness-no-docker:
 	fi; \
 	echo "PASS fitness-no-docker: no forbidden dev-environment references found."
 
+GATE_BLOCKING_DIRS ?= cmd/agent-builder internal/cli internal/runtime internal/gate internal/recipe
+
 fitness-gate-blocking:
 	@matches=$$( \
-		find cmd/agent-builder internal/gate \
+		find $(GATE_BLOCKING_DIRS) \
 			-type f \
 			-name '*.go' \
 			! -name '*_test.go' \
@@ -120,20 +122,22 @@ fitness-supervisor-isolation:
 	echo "PASS fitness-supervisor-isolation: supervisor import graph contains no executor/LLM/web-fetch packages."
 
 # fitness-orchestrator-no-executor covers test-spec TC-081-05 (ADR 046 D-2):
-# internal/orchestrator must have NO DIRECT import of internal/executor. The
+# internal/orchestrator/... must have NO DIRECT import of internal/executor. The
 # orchestrator authors no code; it dispatches workers THROUGH internal/runtime,
-# which legitimately imports internal/executor — that transitive path is the
+# which legitimately imports internal/executor - that transitive path is the
 # ADR-042-blessed dispatch path and is expected. So this check asserts DIRECT
 # imports only (go list -f '{{.Imports}}'), NOT the transitive graph (-deps).
+ORCHESTRATOR_NO_EXECUTOR_PKG ?= ./internal/orchestrator/...
+
 fitness-orchestrator-no-executor:
-	@imports=$$(go list -f '{{ join .Imports "\n" }}' ./internal/orchestrator) || exit $$?; \
+	@imports=$$(go list -f '{{ join .Imports "\n" }}' $(ORCHESTRATOR_NO_EXECUTOR_PKG)) || exit $$?; \
 	forbidden=$$(printf '%s\n' "$$imports" | grep '/internal/executor\(/\|$$\)' || true); \
 	if [ -n "$$forbidden" ]; then \
-		echo "FAIL fitness-orchestrator-no-executor: internal/orchestrator DIRECTLY imports internal/executor:"; \
+		echo "FAIL fitness-orchestrator-no-executor: internal/orchestrator/... DIRECTLY imports internal/executor:"; \
 		printf '%s\n' "$$forbidden"; \
 		exit 1; \
 	fi; \
-	echo "PASS fitness-orchestrator-no-executor: internal/orchestrator has no direct import of internal/executor."
+	echo "PASS fitness-orchestrator-no-executor: internal/orchestrator/... has no direct import of internal/executor."
 
 # fitness-llm-planner-no-executor covers test-spec TC-100-04/TC-100-05 (F-014, ADR
 # 046 §6): internal/orchestrator/planner (the LLM-backed Planner concrete) must have

@@ -1,6 +1,6 @@
 # Test spec — Task 111: SEC-001 — propagate the discarded `GenerateKeyPair()` error
 
-**Linked task:** `docs/tasks/backlog/111-sec001-keypair-error.md`
+**Linked task:** [`docs/tasks/completed/111-sec001-keypair-error.md`](../completed/111-sec001-keypair-error.md)
 **Written:** 2026-06-28
 **Status:** ready
 **Governing references:** ADR 053 Consequences §"SEC-001 (independent, noticed in passing)";

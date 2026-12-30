@@ -1,6 +1,6 @@
 # Test spec — Task 142: LLM-backed GoalAnalyzer
 
-**Task:** `docs/tasks/backlog/142-llm-goal-analyzer.md`
+**Linked task:** [`docs/tasks/completed/142-llm-goal-analyzer.md`](../completed/142-llm-goal-analyzer.md)
 **Relates to:** ADR 060 §4, tasks 138/140, ADR 053, task 131 (LLMClarifier pattern).
 
 ## Context

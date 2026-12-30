@@ -1,6 +1,6 @@
 # Test spec — Task 070: ADR-038 policy-engine integration decision
 
-**Linked task:** `docs/tasks/backlog/070-adr038-policy-engine-integration.md`
+**Linked task:** [`docs/tasks/completed/070-adr038-policy-engine-integration.md`](../completed/070-adr038-policy-engine-integration.md)
 **Written:** 2026-06-19
 **Status:** ready
 

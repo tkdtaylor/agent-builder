@@ -1,6 +1,6 @@
 # Test Spec 163: low-severity hardening batch (audit logfile perms, Telegram envelope role assertion, dead sentinel)
 
-**Linked task:** [`docs/tasks/backlog/163-low-severity-hardening-batch.md`](../backlog/163-low-severity-hardening-batch.md)
+**Linked task:** [`docs/tasks/completed/163-low-severity-hardening-batch.md`](../completed/163-low-severity-hardening-batch.md)
 **Written:** 2026-07-02
 **Status:** ready for implementation
 

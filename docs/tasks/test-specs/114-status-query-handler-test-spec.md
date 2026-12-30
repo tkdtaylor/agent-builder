@@ -1,6 +1,6 @@
 # Test spec — Task 114: Status-query handler + immediate reporter answer
 
-**Linked task:** `docs/tasks/backlog/114-status-query-handler.md`
+**Linked task:** [`docs/tasks/completed/114-status-query-handler.md`](../completed/114-status-query-handler.md)
 **Written:** 2026-06-28
 **Status:** ready
 **Governing ADRs:** ADR 054 §3 (live status registry; a `status` message reads the registry

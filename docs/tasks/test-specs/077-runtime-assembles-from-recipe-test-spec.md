@@ -1,6 +1,6 @@
 # Test spec — Task 077: runtime.Run assembles from a recipe
 
-**Linked task:** `docs/tasks/backlog/077-runtime-assembles-from-recipe.md`
+**Linked task:** [`docs/tasks/completed/077-runtime-assembles-from-recipe.md`](../completed/077-runtime-assembles-from-recipe.md)
 **Written:** 2026-06-27
 **Revised:** 2026-06-27 (post-review — this task now owns the coding-agent recipe
 registration and the `SelectRecipe("coding-agent")` assertion; dropped the stale

@@ -1,6 +1,6 @@
 # Test Spec 175: recurring/deferred goals from config, dispatched inside the daemon
 
-**Linked task:** [`docs/tasks/backlog/175-scheduled-goals.md`](../backlog/175-scheduled-goals.md)
+**Linked task:** [`docs/tasks/completed/175-scheduled-goals.md`](../completed/175-scheduled-goals.md)
 **Written:** 2026-07-11
 **Status:** ready for implementation
 

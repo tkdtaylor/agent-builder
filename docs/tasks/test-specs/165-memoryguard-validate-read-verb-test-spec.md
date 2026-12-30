@@ -1,6 +1,6 @@
 # Test Spec 165: add the `validate_read` IPC verb to `internal/memoryguard.Client`
 
-**Linked task:** [`docs/tasks/backlog/165-memoryguard-validate-read-verb.md`](../backlog/165-memoryguard-validate-read-verb.md)
+**Linked task:** [`docs/tasks/completed/165-memoryguard-validate-read-verb.md`](../completed/165-memoryguard-validate-read-verb.md)
 **Written:** 2026-07-11
 **Status:** ready for implementation
 

@@ -1,6 +1,6 @@
 # Test spec — Task 109: single-shot `Completer` seam + ollama-native completer
 
-**Linked task:** `docs/tasks/backlog/109-completer-seam-ollama.md`
+**Linked task:** [`docs/tasks/completed/109-completer-seam-ollama.md`](../completed/109-completer-seam-ollama.md)
 **Written:** 2026-06-28
 **Status:** ready
 **Governing ADRs:** ADR 053 §1/§2 (the `Completer` seam in `internal/executor`, the

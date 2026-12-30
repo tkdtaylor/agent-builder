@@ -1,6 +1,6 @@
 # Test spec — Task 101: Local-proxy auth fix (placeholder API key + local-only config gate)
 
-**Linked task:** `docs/tasks/backlog/101-local-proxy-auth-fix.md`
+**Linked task:** [`docs/tasks/completed/101-local-proxy-auth-fix.md`](../completed/101-local-proxy-auth-fix.md)
 **Written:** 2026-06-28
 **Status:** ready
 

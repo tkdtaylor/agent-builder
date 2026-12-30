@@ -1,6 +1,6 @@
 # Test Spec 192: Complete `general-task` recipe end to end across `run`, `orchestrate`, and `daemon`
 
-**Linked task:** [`docs/tasks/backlog/192-complete-general-task-end-to-end.md`](../backlog/192-complete-general-task-end-to-end.md)
+**Linked task:** [`docs/tasks/completed/192-complete-general-task-end-to-end.md`](../completed/192-complete-general-task-end-to-end.md)
 **Written:** 2026-12-30
 **Status:** ready for implementation
 

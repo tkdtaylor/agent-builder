@@ -1,6 +1,6 @@
 # Test Spec 158: wire a real armor guard on the Telegram inbound path
 
-**Linked task:** [`docs/tasks/backlog/158-telegram-armor-guard-wiring.md`](../backlog/158-telegram-armor-guard-wiring.md)
+**Linked task:** [`docs/tasks/completed/158-telegram-armor-guard-wiring.md`](../completed/158-telegram-armor-guard-wiring.md)
 **Written:** 2026-07-02
 **Status:** ready for implementation
 

@@ -1,6 +1,6 @@
 # Test spec — Task 138: GoalAnalyzer seam + HeuristicGoalAnalyzer
 
-**Task:** `docs/tasks/backlog/138-goal-analyzer-seam.md`
+**Linked task:** [`docs/tasks/completed/138-goal-analyzer-seam.md`](../completed/138-goal-analyzer-seam.md)
 **Relates to:** ADR 060 (goal analysis & routing), ADR 058 (Clarifier pattern this mirrors).
 
 ## Context

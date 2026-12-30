@@ -1,6 +1,6 @@
 # Test Spec 129: Approval-default — AGENT_BUILDER_REQUIRE_APPROVAL
 
-**Linked task:** [`docs/tasks/backlog/129-approval-default-require-approval.md`](../backlog/129-approval-default-require-approval.md)
+**Linked task:** [`docs/tasks/completed/129-approval-default-require-approval.md`](../completed/129-approval-default-require-approval.md)
 **Written:** 2026-06-29
 **ADR:** 058 — Conversational human-gated orchestrate front door (extends ADR 054/055/046)
 

@@ -1,6 +1,6 @@
 # Test spec — Task 104: Worktree-confined Ollama tool set
 
-**Linked task:** `docs/tasks/backlog/104-ollama-tool-set.md`
+**Linked task:** [`docs/tasks/completed/104-ollama-tool-set.md`](../completed/104-ollama-tool-set.md)
 **Written:** 2026-06-28
 **Status:** ready
 

@@ -1,6 +1,6 @@
 # Test Spec 184: Reconcile `agent-builder` top-level documentation and spec drift through Task 183
 
-**Linked task:** [`docs/tasks/backlog/184-reconcile-agent-builder-docs-and-spec-drift.md`](../backlog/184-reconcile-agent-builder-docs-and-spec-drift.md)
+**Linked task:** [`docs/tasks/completed/184-reconcile-agent-builder-docs-and-spec-drift.md`](../completed/184-reconcile-agent-builder-docs-and-spec-drift.md)
 **Written:** 2026-10-31
 **Status:** ready for implementation
 

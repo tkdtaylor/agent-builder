@@ -1,6 +1,6 @@
 # Test spec — Task 096: internal/envelope leaf package
 
-**Linked task:** `docs/tasks/backlog/096-envelope-leaf.md`
+**Linked task:** [`docs/tasks/completed/096-envelope-leaf.md`](../completed/096-envelope-leaf.md)
 **Written:** 2026-06-27
 **Status:** ready
 

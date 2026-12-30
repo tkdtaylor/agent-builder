@@ -10,9 +10,27 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
 
 func buildBinary(t *testing.T) string {
 	t.Helper()
@@ -40,7 +58,7 @@ func TestTC128_07_IntakeInteractiveSession(t *testing.T) {
 	binary := buildBinary(t)
 
 	tmpDir := t.TempDir()
-	shims := []string{"git", "dep-scan", "code-scanner", "golangci-lint", "armor", "gods"}
+	shims := []string{"git", "dep-scan", "code-scanner", "golangci-lint", "armor"}
 	for _, shim := range shims {
 		shimPath := filepath.Join(tmpDir, shim)
 		script := "#!/bin/sh\nexit 0\n"
@@ -101,8 +119,8 @@ func TestTC128_07_IntakeInteractiveSession(t *testing.T) {
 		t.Fatalf("stdin pipe: %v", err)
 	}
 
-	var stdoutBuf bytes.Buffer
-	var stderrBuf bytes.Buffer
+	var stdoutBuf syncBuffer
+	var stderrBuf syncBuffer
 	cmd.Stdout = &stdoutBuf
 	cmd.Stderr = &stderrBuf
 
@@ -166,7 +184,7 @@ func TestTC128_08_IntakeAutoEscapeHatch(t *testing.T) {
 	binary := buildBinary(t)
 
 	tmpDir := t.TempDir()
-	shims := []string{"git", "dep-scan", "code-scanner", "golangci-lint", "armor", "gods"}
+	shims := []string{"git", "dep-scan", "code-scanner", "golangci-lint", "armor"}
 	for _, shim := range shims {
 		shimPath := filepath.Join(tmpDir, shim)
 		script := "#!/bin/sh\nexit 0\n"
@@ -223,8 +241,8 @@ func TestTC128_08_IntakeAutoEscapeHatch(t *testing.T) {
 		"AGENT_BUILDER_VAULT_SOCKET=",
 	)
 
-	var stdoutBuf bytes.Buffer
-	var stderrBuf bytes.Buffer
+	var stdoutBuf syncBuffer
+	var stderrBuf syncBuffer
 	cmd.Stdout = &stdoutBuf
 	cmd.Stderr = &stderrBuf
 

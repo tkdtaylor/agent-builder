@@ -1,6 +1,6 @@
 # Test Spec 183: Add a general non-coding sandboxed executor, `general-task` recipe, and clarify routing
 
-**Linked task:** [`docs/tasks/backlog/183-general-non-coding-executor-and-recipe.md`](../backlog/183-general-non-coding-executor-and-recipe.md)
+**Linked task:** [`docs/tasks/completed/183-general-non-coding-executor-and-recipe.md`](../completed/183-general-non-coding-executor-and-recipe.md)
 **Written:** 2026-10-31
 **Status:** ready for implementation
 

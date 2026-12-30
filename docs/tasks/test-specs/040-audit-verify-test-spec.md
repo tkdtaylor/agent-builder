@@ -1,6 +1,6 @@
 # Test Spec 040: Wire `audit-trail verify` as the block-severity integrity gate
 
-**Linked task:** [`docs/tasks/backlog/040-audit-verify.md`](../backlog/040-audit-verify.md)
+**Linked task:** [`docs/tasks/completed/040-audit-verify.md`](../completed/040-audit-verify.md)
 **Written:** 2026-06-16
 **Status:** ready
 

@@ -1,6 +1,6 @@
 # Test Spec 161: record dispatch usage on the live path (`Router.RecordDispatch` wiring)
 
-**Linked task:** [`docs/tasks/backlog/161-router-record-dispatch-usage.md`](../backlog/161-router-record-dispatch-usage.md)
+**Linked task:** [`docs/tasks/completed/161-router-record-dispatch-usage.md`](../completed/161-router-record-dispatch-usage.md)
 **Written:** 2026-07-02
 **Status:** ready for implementation
 

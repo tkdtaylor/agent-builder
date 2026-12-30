@@ -1,6 +1,6 @@
 # Test Spec 123: Wire dispatchPlan → ReevaluateBlockedSpawn on live deny path
 
-**Linked task:** [`docs/tasks/backlog/123-orchestrate-wire-blocked-reevaluation.md`](../backlog/123-orchestrate-wire-blocked-reevaluation.md)
+**Linked task:** [`docs/tasks/completed/123-orchestrate-wire-blocked-reevaluation.md`](../completed/123-orchestrate-wire-blocked-reevaluation.md)
 **Written:** 2026-06-29
 **ADR:** [055](../../architecture/decisions/055-orchestrate-plan-derived-authorization.md) (seam 4 — end-to-end wiring; closes the dead-code gap left after task 121)
 

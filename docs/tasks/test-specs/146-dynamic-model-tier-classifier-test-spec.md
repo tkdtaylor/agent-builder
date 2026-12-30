@@ -1,6 +1,6 @@
 # Test spec — Task 146: Dynamic model-tier selection step
 
-**Task:** `docs/tasks/backlog/146-dynamic-model-tier-classifier.md`
+**Linked task:** [`docs/tasks/completed/146-dynamic-model-tier-classifier.md`](../completed/146-dynamic-model-tier-classifier.md)
 **Relates to:** ADR 061 (per-task model selection), ADR 060 (goal analysis & routing), ADR 043 (router). Depends on tasks 144–145.
 
 ## Context

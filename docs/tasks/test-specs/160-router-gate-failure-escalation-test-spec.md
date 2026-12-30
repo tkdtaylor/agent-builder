@@ -1,6 +1,6 @@
 # Test Spec 160: wire `Router.OnGateFailure` into the live retry/escalation hook
 
-**Linked task:** [`docs/tasks/backlog/160-router-gate-failure-escalation.md`](../backlog/160-router-gate-failure-escalation.md)
+**Linked task:** [`docs/tasks/completed/160-router-gate-failure-escalation.md`](../completed/160-router-gate-failure-escalation.md)
 **Written:** 2026-07-02
 **Status:** ready for implementation
 

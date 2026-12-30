@@ -1,6 +1,6 @@
 # Test Spec 055: rewire `scripts/l6-probe.sh` (022/028/032/034) + fixture-seed helper
 
-**Linked task:** [`docs/tasks/backlog/055-rewire-l6-probe-sh.md`](../backlog/055-rewire-l6-probe-sh.md)
+**Linked task:** [`docs/tasks/completed/055-rewire-l6-probe-sh.md`](../completed/055-rewire-l6-probe-sh.md)
 **Written:** 2026-06-17
 **Status:** ready
 

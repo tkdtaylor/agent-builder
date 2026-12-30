@@ -1,6 +1,6 @@
 # Test spec — Task 066: vault token brokering via proxy mode
 
-**Linked task:** `docs/tasks/backlog/066-vault-token-brokering.md`
+**Linked task:** [`docs/tasks/completed/066-vault-token-brokering.md`](../completed/066-vault-token-brokering.md)
 **Written:** 2026-06-19
 **Status:** ready
 

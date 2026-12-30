@@ -96,29 +96,6 @@ else
         "install bubblewrap: sudo apt install bubblewrap  (or equivalent)"
 fi
 
-# srt (@anthropic-ai/sandbox-runtime) — run it to detect snap-confine blocker
-#
-# REQ-043-03: if srt is present but exits with the snap-confine string, emit
-# a snap-SPECIFIC FAIL with a distinct remediation hint. If it exits with any
-# other non-zero status, emit a generic FAIL. If absent, MISSING.
-if command -v srt > /dev/null 2>&1; then
-    srt_output="$(srt --version 2>&1)" && srt_exit=0 || srt_exit=$?
-    if [ "$srt_exit" -ne 0 ]; then
-        if printf '%s' "$srt_output" | grep -qF "snap-confine has elevated permissions and is not confined"; then
-            emit_fail "srt" \
-                "snap-confine blocker detected — install srt outside snap: npm i -g @anthropic-ai/sandbox-runtime (not via snap)"
-        else
-            emit_fail "srt" \
-                "srt exits non-zero (exit ${srt_exit}): ${srt_output}"
-        fi
-    else
-        emit_pass "srt"
-    fi
-else
-    emit_missing "srt" \
-        "install sandbox-runtime: npm i -g @anthropic-ai/sandbox-runtime"
-fi
-
 # claude (Claude Code CLI)
 if command -v claude > /dev/null 2>&1; then
     emit_pass "claude"

@@ -43,17 +43,17 @@ it against the north star above). The key invariants below derive from it.
 — composed brain, multi-LLM router, governed skills and memory, results returned over the
 channel. The arc runs from the coding reference build outward to **many skills over the
 same secure seams**, not toward an agent factory. Results and escalations flow back over
-the same channel the request arrived on (**CLI now, Telegram next**), behind two human
-gates — **plan/action approval** and **result review** — plus needs-human escalation.
+the same channel the request arrived on (**CLI and Telegram**), behind two human
+gates: **plan/action approval** and **result review**, plus needs-human escalation.
 **Self-improvement is secure skill-writing:** the agent authors and refines reviewable,
 sandboxed skills; it never autonomously edits its own trusted core, gate, or escalation
 path. Apache-2.0 licensed, part of the Secure Agent Ecosystem.
 
 **The three brains** the router selects across are **local (ollama)**, **Claude**, and
-**`agy`/Antigravity** — the latter the multi-model successor to the **`gemini` CLI, which
+**`agy`/Antigravity**, the latter the multi-model successor to the **`gemini` CLI, which
 was deprecated 2026-06-18** (`gemini` is not a live brain; `agy` replaced it).
 
-**Built capabilities through Task 184:** durable run journal (`internal/runstore`), sustained-autonomy retry loop (`RunToCompletion`), durable read/write/delete-gated memory and plan store (`internal/memoryguard`, `DurableStore`, `PlanStore`), background daemon and scheduler (`daemon`, `AGENT_BUILDER_SCHEDULE_PATH`), governed skill registry (`internal/skill`), and general non-coding execution (`general-task` recipe with `CompleterExecutor`).
+**Built capabilities through Task 197:** durable run journal (`internal/runstore`), sustained-autonomy retry loop (`RunToCompletion`), durable read/write/delete-gated memory and plan store (`internal/memoryguard`, `DurableStore`, `PlanStore`), two-level plan and sub-goal approval routing (`approve`/`deny`), Telegram envelope and sender-ID/plaintext channels (`allowlist`/`pairing`/`open`), background daemon and scheduler (`daemon`, `AGENT_BUILDER_SCHEDULE_PATH`), governed skill registry (`internal/skill`), general non-coding execution (`general-task` recipe with `CompleterExecutor`), compiled-binary E2E test coverage (`tests/e2e/`), widened `F-001..F-016` fitness checks, and GitHub Actions `-race` CI (`.github/workflows/ci.yml`).
 
 **Known missing / forward roadmap:** dynamic external skill file loading, multi-turn non-coding tool loops, autonomous skill-writing loop, and multi-channel notification routing.
 
@@ -104,12 +104,12 @@ full stack and rationale.
 ## Commands
 
 ```bash
-go test ./...                     # run tests
+go test -race ./...               # run tests with race detector
 go build ./...                    # compile everything
 go run ./cmd/agent-builder        # run the orchestrator (entrypoint)
 golangci-lint run                 # lint
 gofmt -w .                        # format
-make check                        # lint + test + fitness (the verification gate)
+make check                        # lint + test (-race) + fitness (the verification gate)
 ```
 
 ## Architectural invariants (from autonomous-builder.md)
@@ -376,8 +376,8 @@ reach you even without that file loaded:
 
 ## External tools
 
-- **dep-scan** — supply-chain CVE scan of Go modules (and npm/pypi/cargo) the agent
-  pulls; a blocking gate alongside code-scanner. Use `gods` for Go. Install:
+- **dep-scan**: supply-chain CVE scan of Go modules (and npm/pypi/cargo) the agent
+  pulls; a blocking gate alongside code-scanner. Install:
   `curl -fsSL https://raw.githubusercontent.com/tkdtaylor/dep-scan/main/install.sh | bash`
 - **code-scanner** — scan any target repo/package/deps for malware before the agent
   builds on or runs them; wired into the verification gate as a blocking step.

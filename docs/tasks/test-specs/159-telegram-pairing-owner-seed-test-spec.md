@@ -1,6 +1,6 @@
 # Test Spec 159: seed the pairing-mode owner into the approved-sender store at startup
 
-**Linked task:** [`docs/tasks/backlog/159-telegram-pairing-owner-seed.md`](../backlog/159-telegram-pairing-owner-seed.md)
+**Linked task:** [`docs/tasks/completed/159-telegram-pairing-owner-seed.md`](../completed/159-telegram-pairing-owner-seed.md)
 **Written:** 2026-07-02
 **Status:** ready for implementation
 

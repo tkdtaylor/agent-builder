@@ -1,6 +1,6 @@
 # Test Spec 196: Harden `Envelope` JCS/replay bounds, `agent-cli` role checks, and `TaskSource` status parsing
 
-**Linked task:** [`docs/tasks/backlog/196-harden-envelope-and-tasksource.md`](../backlog/196-harden-envelope-and-tasksource.md)
+**Linked task:** [`docs/tasks/completed/196-harden-envelope-and-tasksource.md`](../completed/196-harden-envelope-and-tasksource.md)
 **Written:** 2026-12-30
 **Status:** ready for implementation
 

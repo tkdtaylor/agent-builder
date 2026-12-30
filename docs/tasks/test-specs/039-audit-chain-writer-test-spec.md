@@ -1,6 +1,6 @@
 # Test Spec 039: audit.BlockSink — emit to the shipped audit-trail block
 
-**Linked task:** [`docs/tasks/backlog/039-audit-chain-writer.md`](../backlog/039-audit-chain-writer.md)
+**Linked task:** [`docs/tasks/completed/039-audit-chain-writer.md`](../completed/039-audit-chain-writer.md)
 **Written:** 2026-06-16
 **Status:** ready
 

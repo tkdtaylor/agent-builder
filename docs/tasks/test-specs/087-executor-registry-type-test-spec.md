@@ -1,6 +1,6 @@
 # Test spec — Task 087: Executor registry type + entry config
 
-**Linked task:** `docs/tasks/backlog/087-executor-registry-type.md`
+**Linked task:** [`docs/tasks/completed/087-executor-registry-type.md`](../completed/087-executor-registry-type.md)
 **Written:** 2026-06-27
 **Status:** ready
 

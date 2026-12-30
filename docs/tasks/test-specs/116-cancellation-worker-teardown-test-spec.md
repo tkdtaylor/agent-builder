@@ -1,6 +1,6 @@
 # Test spec — Task 116: Cancellation + worker teardown (the `runtime.Run` ctx thread)
 
-**Linked task:** `docs/tasks/backlog/116-cancellation-worker-teardown.md`
+**Linked task:** [`docs/tasks/completed/116-cancellation-worker-teardown.md`](../completed/116-cancellation-worker-teardown.md)
 **Written:** 2026-06-28
 **Status:** ready
 **Governing ADRs:** ADR 054 §5 (cancellation + teardown; thread `context.Context` through

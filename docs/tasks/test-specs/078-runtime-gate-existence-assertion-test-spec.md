@@ -1,6 +1,6 @@
 # Test spec — Task 078: Runtime gate-existence assertion for generated recipes
 
-**Linked task:** `docs/tasks/backlog/078-runtime-gate-existence-assertion.md`
+**Linked task:** [`docs/tasks/completed/078-runtime-gate-existence-assertion.md`](../completed/078-runtime-gate-existence-assertion.md)
 **Written:** 2026-06-27
 **Status:** ready
 

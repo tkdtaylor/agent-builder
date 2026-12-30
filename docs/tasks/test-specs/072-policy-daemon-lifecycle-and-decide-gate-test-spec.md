@@ -1,6 +1,6 @@
 # Test spec — Task 072: PolicyDaemon lifecycle + decide-gate before exec-sandbox
 
-**Linked task:** `docs/tasks/backlog/072-policy-daemon-lifecycle-and-decide-gate.md`
+**Linked task:** [`docs/tasks/completed/072-policy-daemon-lifecycle-and-decide-gate.md`](../completed/072-policy-daemon-lifecycle-and-decide-gate.md)
 **Written:** 2026-06-19
 **Status:** ready
 

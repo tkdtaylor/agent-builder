@@ -1,6 +1,6 @@
 # Test spec — Task 068: checkpoint signer seam, config, and creation at seal
 
-**Linked task:** `docs/tasks/backlog/068-checkpoint-signer-seam.md`
+**Linked task:** [`docs/tasks/completed/068-checkpoint-signer-seam.md`](../completed/068-checkpoint-signer-seam.md)
 **Written:** 2026-06-19
 **Status:** ready
 

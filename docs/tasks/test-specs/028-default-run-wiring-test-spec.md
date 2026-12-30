@@ -1,6 +1,6 @@
 # Test Spec 028: default run wiring
 
-**Linked task:** [`docs/tasks/backlog/028-default-run-wiring.md`](../backlog/028-default-run-wiring.md)
+**Linked task:** [`docs/tasks/completed/028-default-run-wiring.md`](../completed/028-default-run-wiring.md)
 **Written:** 2026-06-05
 **Status:** ready
 

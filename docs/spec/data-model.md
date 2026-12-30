@@ -1,7 +1,7 @@
 # Data Model
 
 **Project:** agent-builder
-**Last updated:** 2026-07-01 (model-id refresh — ModelID example bumped to `claude-opus-4-8`)
+**Last updated:** 2026-12-30 (task 197: durable stores, runtime.Config fields, and GoalCache reconciled)
 
 What data exists, how it's structured, where it lives, and what relationships hold between entities. Covers persistent storage, in-memory state, and data-on-the-wire formats.
 
@@ -14,10 +14,7 @@ Not in this file:
 
 ## Persistent state
 
-agent-builder runs as a **stateless orchestrator process**. It owns no database,
-cache, or process-managed datastore — each `agent-builder run` invocation parses its
-inputs fresh and discards all in-process state when it returns. The durable artifacts
-it produces or mutates live in files outside the process and are owned as follows:
+agent-builder owns no external SQL/NoSQL database server. Single-task `agent-builder run` invocations parse inputs fresh and discard in-process state on exit, while `orchestrate` and `daemon` persist opt-in file-backed `0600` journals and state files so goals, approvals, quotas, and sender allowlists survive crashes and restarts:
 
 | Durable artifact | Owner / writer | Format & location | Documented in |
 |---|---|---|---|
@@ -25,18 +22,17 @@ it produces or mutates live in files outside the process and are owned as follow
 | Task `**Status:**` markers | `tasksource.StatusWriter` (constrained single-line mutation) | The target repo's `docs/tasks/*.md` files | [In-memory state -> Task Source](#state-task-source) (`WritableStatus`) |
 | Audit chain | the external **audit-trail block**, appended via mutex-serialized `audit.BlockSink` | `0600` JSONL hash chain at the configured logfile; the block owns the on-disk format | [In-memory state -> Audit Sink Seam](#state-audit-sink-seam) |
 | Router quota state | `internal/router` (`SaveState` / `MergeAndSaveState`) | `0600` JSON map of entry `usage`, `window_start`, `status`, and `reset_at` written atomically (temp-file + `fsync` + `os.Rename`) at `AGENT_BUILDER_ROUTER_STATE_PATH` | [In-memory state -> Executor Registry](#state-executor-registry) |
+| Durable run journal (`RunStore`) | `internal/runstore` (`FileStore`) | `0600` append-only `journal.jsonl` + compacted `snapshot.json` under `AGENT_BUILDER_RUN_STORE_DIR` tracking goals, serialized plans, attempt states, and pending sub-goal approvals | ADR 065; `internal/runstore` |
+| Durable plan store (`DurableStore` / `PlanStore`) | `internal/memoryguard` (`DurableStore[Plan]`, `orchestrator.MemoryGuardPlanStore`) | `0600` memory-guard-gated (`validate_write` / `validate_read` / `verify_delete`) `journal.jsonl` + `snapshot.json` under `AGENT_BUILDER_PLAN_STORE_DIR` when `AGENT_BUILDER_MEMORY_GUARD_BIN` is set | ADR 049; ADR 065; `internal/memoryguard` |
+| Telegram approved-sender store | `internal/channel/telegram/authz` (`authz.Store`) | `0600` atomic JSON file (`CreateTemp` + `Sync` + `Rename`) of normalized numeric Telegram sender IDs at `AGENT_BUILDER_TELEGRAM_APPROVED_STORE` | ADR 063; `internal/channel/telegram/authz` |
 
-agent-builder holds only the **typed writer seam** for each — never a schema it owns.
-A new durable artifact (a real datastore, an index, a cache) would be documented here
-as its own subsection; today there are none.
+Each durable artifact is owned by a dedicated typed writer seam or external block adapter rather than a shared relational schema.
 
 ---
 
 ## In-memory state
 
-This is where agent-builder's data actually lives: process-local value types and
-seams that exist only for the duration of one `agent-builder run` invocation. Each
-entry notes its shape, owner, lifetime, concurrency rules, and bounds.
+Process-local value types and seams used across `run`, `orchestrate`, `daemon`, and `ask`. Each entry notes its shape, owner, lifetime, concurrency rules, and bounds.
 
 ### State: Verification Gate
 
@@ -345,38 +341,60 @@ An int enum representing the type of inbound operator message:
 
 ### State: Default Run Wiring
 
-- **Shape:** `runtime.Config` stores the task root, target worktree, Claude CLI executable, Claude token, containment launcher, optional RunRecord path, optional shared `AuditSink`, optional `RouterStatePath`, supervisor timeout, max-attempt bound, publish remote, git/GitHub CLI paths, and optional publication tokens for one `agent-builder run` invocation.
+- **Shape:** `runtime.Config` stores the task root, target worktree, Claude CLI executable, Claude API/OAuth tokens, `exec-sandbox` binary and Podman execution-box launcher paths, recipe/goal/output artifact selectors, optional `DispatchedTask` and `OnRequireApproval` hooks, optional RunRecord/AuditRecord/AuditCheckpoint/RouterState paths, optional shared `AuditSink`, vault and policy daemon settings, explicit egress allowlist override, supervisor timeout, max-attempt bound, publish remote, git/GitHub CLI paths, and optional publication tokens for one `runtime.Run` invocation.
 - **Owner:** `internal/cli` calls `runtime.RunFromEnv` for the default `run` subcommand path and `newTransportDispatch` for `orchestrate`/`daemon` worker dispatches. Tests may construct `runtime.Config` directly or invoke the binary with fake process shims.
-- **Lifetime:** process-local; parsed once per CLI invocation and discarded after the run returns.
+- **Lifetime:** process-local; parsed once per CLI invocation (or derived per sub-goal worker) and discarded after the run returns.
 - **Concurrency rules:** one invocation owns one selected task and one configured worktree. In `orchestrate`/`daemon`, `newTransportDispatch` provisions an isolated detached `git worktree` per coding sub-goal (`git worktree add --detach` / `remove --force`) or a dedicated `os.MkdirTemp` directory per completer-mode sub-goal, injects a non-sealing view of the single shared `audit.Sink`, allocates per-invocation temporary Unix sockets for `vault` and `policy-engine` when socket paths are unset, and serializes `RouterStatePath` quota updates via `Router.MergeAndSaveState`.
 - **Bounds:** one invocation selects at most one ready task. If no task is ready, it returns idle before creating a box, running an Executor, or publishing a branch.
 
 #### Value: `runtime.Config`
 
 ```
-field           type             notes
-────────────────────────────────────────────────────────────
-TaskRoot        string           root containing roadmap and task files
-Worktree        string           target repo worktree for Executor, Gate, and sandbox probe
-ClaudeCLI       string           executable path/name; blank environment defaults to claude
-ClaudeToken     string           token injected as ANTHROPIC_API_KEY
-SandboxRuntime  string           deprecated srt field (rejected fail-fast if set)
-RunRecordPath   string           optional 0600 NDJSON output path
-RouterStatePath string           optional 0600 JSON router quota state path (atomic temp+fsync+rename)
-AuditSink       audit.Sink       optional shared audit.Sink injected by orchestrate/daemon (non-sealing worker view)
-RunTimeout      time.Duration    explicit wall-clock bound for one supervisor run
-MaxAttempts     int              non-negative retry attempt bound
-MaxAttemptsSet  bool             true when MaxAttempts was explicitly configured (preserving MaxAttempts == 0)
-PublishRemote   string           git remote name or URL used for branch push
-GitCLI          string           git executable path/name; blank environment defaults to git
-GitHubCLI       string           gh executable path/name; blank environment defaults to gh
-GitToken        string           optional git publication token
-GitHubToken     string           optional GitHub CLI publication token
+field                    type                                       notes
+────────────────────────────────────────────────────────────────────────────────────────────
+TaskRoot                 string                                     root containing roadmap and task files
+Worktree                 string                                     target repo worktree for Executor, Gate, and sandbox probe
+ClaudeCLI                string                                     executable path/name; blank environment defaults to claude
+ClaudeToken              string                                     token injected as ANTHROPIC_API_KEY when OAuth is unset
+ClaudeOAuthToken         string                                     subscription OAuth token (preferred over ClaudeToken; disk fallback)
+ExecBoxLauncher          string                                     Podman execution-box launcher path (default containment/execution-box/run.sh)
+ExecSandboxBin           string                                     exec-sandbox block binary path (preferred default backend when set)
+RunRecordPath            string                                     optional 0600 NDJSON output path
+AuditRecordPath          string                                     optional 0600 audit-trail JSONL chain path
+AuditBin                 string                                     audit-trail block binary path/name
+AuditSink                audit.Sink                                 optional shared audit.Sink injected by orchestrate/daemon (non-sealing worker view)
+RouterStatePath          string                                     optional 0600 JSON router quota state path (atomic temp+fsync+rename)
+RunTimeout               time.Duration                              explicit wall-clock bound for one supervisor run
+MaxAttempts              int                                        non-negative retry attempt bound
+MaxAttemptsSet           bool                                       true when MaxAttempts was explicitly configured (preserving MaxAttempts == 0)
+PublishRemote            string                                     git remote name or URL used for branch push
+GitCLI                   string                                     git executable path/name; blank environment defaults to git
+GitHubCLI                string                                     gh executable path/name; blank environment defaults to gh
+GitToken                 string                                     optional git publication token
+GitHubToken              string                                     optional GitHub CLI publication token
+RecipeName               string                                     selected recipe name (default coding-agent; e.g. docs-fix, agent-builder-worker, general-task)
+GoalSpec                 string                                     inline goal text for single-goal / general-task runs
+OutputFile               string                                     optional 0600 destination path for general-task ArtifactResultSink
+Completer                executor.Completer                         optional injected single-shot Completer override
+Executor                 supervisor.Executor                        optional injected Executor override
+DispatchedTask           *supervisor.Task                           single sub-goal task injected by orchestrate/daemon dispatch
+OnRequireApproval        func(task supervisor.Task, reason string)  sub-goal require_approval pause hook into RunStore
+VaultBin                 string                                     optional vault block binary enabling token brokering
+VaultSocket              string                                     optional vault Unix socket path (auto temp dir when empty)
+VaultStorePath           string                                     optional vault persistent encrypted store path
+PolicyBin                string                                     optional policy-engine block binary enabling AuthZEN decide gate
+PolicySocket             string                                     optional policy-engine Unix socket path (auto temp dir when empty)
+PolicyRisk               string                                     static context.risk sent to policy-engine (default low)
+AuditCheckpointKey       string                                     optional Ed25519 PEM private key path for checkpoint signing
+AuditCheckpointLogID     string                                     stable log ID required when AuditCheckpointKey is set
+AuditCheckpointOut       string                                     optional checkpoint JSON output path
+AuditCheckpointPublicKey string                                     optional Ed25519 PEM public key path
+EgressAllowlist          []string                                   optional explicit host:port egress allowlist override
 ```
 
-- **Lifecycle:** produced by `runtime.ConfigFromEnv` or tests, consumed by `runtime.Run`.
-- **Relationships:** composes `tasksource.Source`, `executor.ClaudeCLI`, production `gate.Gate`, `sandboxruntime.Runner`, supervisor dispatch seams, `loop.RetryingLoop`, `tasksource.StatusWriter`, and `publisher.GitHubCLI`.
-- **Failure behavior:** missing required fields fail as configuration errors before Executor attempt. Gate failures after an Executor attempt are surfaced through RunRecord stderr evidence and a failed terminal outcome. Publication failures after Gate success are surfaced through RunRecord stderr evidence and a failed terminal outcome without writing `done`.
+- **Lifecycle:** produced by `runtime.ConfigFromEnv` (or `runtime.BaseConfigFromEnv` for `orchestrate`/`daemon`) or tests, consumed by `runtime.Run`.
+- **Relationships:** composes `recipe.Recipe`, `tasksource.Source`, `registry.Catalog` + `router.Router` (resolving `executor.ClaudeCLI`, `executor.AntigravityCLI`, `executor.OllamaNative`, `executor.CodexCLI`, or `executor.CompleterExecutor`), production `gate.Gate`, `execsandbox.Runner` / `podman.Runner`, `vault.Daemon`, `policy.PolicyDaemon`, supervisor dispatch seams, `loop.RetryingLoop`, `tasksource.StatusWriter`, and `publisher.GitHubCLI` / `generaltask.ArtifactResultSink`.
+- **Failure behavior:** missing required fields (or setting removed `AGENT_BUILDER_SANDBOX_RUNTIME`) fail as configuration errors before Executor attempt. Gate failures after an Executor attempt are surfaced through RunRecord stderr evidence and a failed terminal outcome. Publication failures after Gate success are surfaced through RunRecord stderr evidence and a failed terminal outcome without writing `done`.
 
 ### State: Branch Publisher
 
@@ -1026,11 +1044,7 @@ run_finished    outcome; error when outcome is failed or timed-out
 
 ## Derived data
 
-None. agent-builder maintains no caches, materialized views, or indexes. Every value
-is recomputed from source on each run: `tasksource` reparses the roadmap and task
-files on every `Candidates()`/`Next()` call (no cache), and the Gate recomputes its
-`Verdict` on every `Verify(repoPath)` call. There is no derived datum treated as
-authoritative that could go stale.
+agent-builder maintains no persistent derived indexes or materialized views. `tasksource` reparses the roadmap and task files on every `Candidates()`/`Next()` call, and the Gate recomputes its `Verdict` on every `Verify(repoPath)`/`VerifyContext(ctx, repoPath)` call. On the Telegram channel path (`internal/channel/telegram`), `telegram.GoalCache` (`DefaultMaxGoalCacheEntries = 4096`) holds a bounded in-process `(chatID, msgID) -> goalID` reply-correlation cache shared between `Adapter` and `ReplyAdapter`/`PlaintextReporter`; it is purely ephemeral process-local routing metadata, never treated as authoritative plan or task state.
 
 ---
 

@@ -1,6 +1,6 @@
 # Test Spec 182: Wire-compatible `internal/envelope` timestamp and signing interoperability with `agent-mesh`
 
-**Linked task:** [`docs/tasks/backlog/182-envelope-agent-mesh-wire-interop.md`](../backlog/182-envelope-agent-mesh-wire-interop.md)
+**Linked task:** [`docs/tasks/completed/182-envelope-agent-mesh-wire-interop.md`](../completed/182-envelope-agent-mesh-wire-interop.md)
 **Written:** 2026-10-31
 **Status:** ready for implementation
 

@@ -1,6 +1,6 @@
 # Test Spec 188: Isolate concurrent worker worktrees, policy/vault sockets, shared audit chain, and router quota state
 
-**Linked task:** [`docs/tasks/backlog/188-concurrent-worker-isolation.md`](../backlog/188-concurrent-worker-isolation.md)
+**Linked task:** [`docs/tasks/completed/188-concurrent-worker-isolation.md`](../completed/188-concurrent-worker-isolation.md)
 **Written:** 2026-12-30
 **Status:** ready for implementation
 

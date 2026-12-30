@@ -1,6 +1,6 @@
 # Test Spec 166: audit and distinguish a policy `Decide` transport/parse failure from a genuine deny
 
-**Linked task:** [`docs/tasks/backlog/166-audit-policy-transport-failure.md`](../backlog/166-audit-policy-transport-failure.md)
+**Linked task:** [`docs/tasks/completed/166-audit-policy-transport-failure.md`](../completed/166-audit-policy-transport-failure.md)
 **Written:** 2026-07-11
 **Status:** ready for implementation
 

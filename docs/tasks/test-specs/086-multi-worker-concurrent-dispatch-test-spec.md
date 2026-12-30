@@ -1,6 +1,6 @@
 # Test spec — Task 086: Multi-worker concurrent dispatch
 
-**Linked task:** `docs/tasks/backlog/086-multi-worker-concurrent-dispatch.md`
+**Linked task:** [`docs/tasks/completed/086-multi-worker-concurrent-dispatch.md`](../completed/086-multi-worker-concurrent-dispatch.md)
 **Written:** 2026-06-27 (expanded 2026-06-28)
 **Status:** active — prerequisites 081/083/085 merged
 

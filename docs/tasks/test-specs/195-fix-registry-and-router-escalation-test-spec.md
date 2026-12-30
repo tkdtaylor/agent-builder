@@ -1,6 +1,6 @@
 # Test Spec 195: Fix `Registry` env loading and `Router` capability escalation and rolling quota window
 
-**Linked task:** [`docs/tasks/backlog/195-fix-registry-and-router-escalation.md`](../backlog/195-fix-registry-and-router-escalation.md)
+**Linked task:** [`docs/tasks/completed/195-fix-registry-and-router-escalation.md`](../completed/195-fix-registry-and-router-escalation.md)
 **Written:** 2026-12-30
 **Status:** ready for implementation
 

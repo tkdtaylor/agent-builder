@@ -1,6 +1,6 @@
 # Test Spec 174: `agent-builder daemon`, a long-lived control-plane process
 
-**Linked task:** [`docs/tasks/backlog/174-daemon-mode.md`](../backlog/174-daemon-mode.md)
+**Linked task:** [`docs/tasks/completed/174-daemon-mode.md`](../completed/174-daemon-mode.md)
 **Written:** 2026-07-11
 **Status:** ready for implementation
 

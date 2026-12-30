@@ -1,6 +1,6 @@
 # Test spec — Task 062: adopt exec-sandbox block as default run() backend
 
-**Linked task:** `docs/tasks/backlog/062-adopt-exec-sandbox-run-backend.md`
+**Linked task:** [`docs/tasks/completed/062-adopt-exec-sandbox-run-backend.md`](../completed/062-adopt-exec-sandbox-run-backend.md)
 **Written:** 2026-06-18
 **Status:** ready
 

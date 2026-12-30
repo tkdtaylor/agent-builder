@@ -1,8 +1,8 @@
 # Test Spec 197: Add GitHub Actions CI, widen fitness checks, add binary E2E suite, and reconcile `docs/spec/` drift
 
-**Linked task:** [`docs/tasks/backlog/197-ci-fitness-e2e-and-spec-reconciliation.md`](../backlog/197-ci-fitness-e2e-and-spec-reconciliation.md)
+**Linked task:** [`docs/tasks/completed/197-ci-fitness-e2e-and-spec-reconciliation.md`](../completed/197-ci-fitness-e2e-and-spec-reconciliation.md)
 **Written:** 2026-12-30
-**Status:** ready for implementation
+**Status:** implemented
 
 ## Context
 

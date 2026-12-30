@@ -17,19 +17,13 @@ Ubuntu 26.04 LTS, x86_64, kernel 7.0.0-22-generic. Verified present and working 
 |------|---------|------|-------|
 | Podman | 5.7.0 | `/usr/bin/podman` | rootless `true` ✓ |
 | `runsc` (gVisor) | release-20260601.0, spec 1.2.1 | `/usr/local/bin/runsc` | installed; needs a **rootless cgroup wrapper** + registration → step 1a (done & verified 2026-06-16: `4.19.0-gvisor`) |
-| `srt` | `@anthropic-ai/sandbox-runtime` 0.0.54 | `~/.nvm/versions/node/v24.14.0/bin/srt` | via **nvm** (node v24.14.0), **not** snap → snap-confine blocker does **not** apply. ⚠ only on `PATH` when nvm's node is active → see the gotcha below |
-| `claude` | 2.1.150 | `~/.local/bin/claude` | confirm it is still logged in (`claude` → check account) |
+| `srt` (historical) | `@anthropic-ai/sandbox-runtime` 0.0.54 | `~/.nvm/versions/node/v24.14.0/bin/srt` | Retired from `agent-builder run` (ADR 021) and dropped from `make l6-preflight` / `make l6-probe` (task 197; probe 021 gates on `bwrap`). No longer required on `PATH`. |
+| `claude` | 2.1.150 | `~/.local/bin/claude` | confirm it is still logged in (`claude` -> check account; probes 022/028 accept `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`) |
 | `gh` | 2.46.0 | `/usr/bin/gh` | authenticated as `tkdtaylor` ✓ (`gh auth status`) |
 | `bwrap` | 0.11.1 | `/usr/bin/bwrap` | ✓ |
-| `go` | 1.26.4 | — | ✓ |
+| `go` | 1.26.4 | - | ✓ |
 
-> **⚠ srt-on-nvm gotcha (the one that bites first).** `srt` is installed under nvm, so a plain non-login shell does **not** have it on `PATH` — `command -v srt` returns nothing and `make l6-preflight` reports `srt MISSING`. Put it on `PATH` for the whole L6 session before running anything:
-> ```bash
-> export PATH="$HOME/.nvm/versions/node/v24.14.0/bin:$PATH"
-> command -v srt    # expect: $HOME/.nvm/versions/node/v24.14.0/bin/srt
-> ```
-
-**Provisioning status on this host (2026-06-16):** steps 1a (runsc cgroup wrapper + registration), 1b (gate-tools populated), and 1c (`l6` sandbox remote) are all ✅ done & verified. With `srt` exported onto PATH, `make l6-preflight` reports **READY** (all 10 rows PASS — confirmed 2026-06-16). **The only thing you must do each new shell is the srt PATH export** (the nvm gotcha above); then you're clear to run Section 3's probes.
+**Provisioning status on this host:** steps 1a (runsc cgroup wrapper + registration), 1b (gate-tools populated with `golangci-lint`, `dep-scan`, `code-scanner`), and 1c (`l6` sandbox remote) are all ✅ done & verified. `make l6-preflight` no longer checks for `srt` (task 197) and reports **READY** when `podman`, `runsc`, `bwrap`, `claude`, `gh`, `git-remote`, `podman-rootless`, `make-check`, and `make-fitness` pass.
 
 ---
 
@@ -111,38 +105,38 @@ podman --runtime runsc run --rm docker.io/library/alpine uname -r
 
 ### 1b. Populate the execution-box Gate-toolchain directory
 
-**What:** the execution-box mounts a read-only tools dir at `/opt/agent-builder/gate-tools` (default source: `containment/execution-box/gate-tools/`). `go`/`gofmt` come from the image; you supply `golangci-lint`, `gods`, and `code-scanner`, per [gate-toolchain.manifest](../../containment/execution-box/gate-toolchain.manifest). **This was wired and verified on this host on 2026-06-16** — the commands below are the exact ones used; run them verbatim, no substitution needed. `golangci-lint`/`gods` are static binaries; `code-scanner` is your Python tool at `$HOME/Code/Public/code-scanner/cli/code-scanner` (it's self-contained but needs its `semgrep-rules/` directory copied alongside it for the offline ruleset).
+**What:** the execution-box mounts a read-only tools dir at `/opt/agent-builder/gate-tools` (default source: `containment/execution-box/gate-tools/`). `go`/`gofmt` come from the image; you supply `golangci-lint`, `dep-scan`, and `code-scanner`, per [gate-toolchain.manifest](../../containment/execution-box/gate-toolchain.manifest). `golangci-lint` and `dep-scan` are static binaries; `code-scanner` is your Python tool at `$HOME/Code/Public/code-scanner/cli/code-scanner` (self-contained with its `semgrep-rules/` directory copied alongside it for the offline ruleset).
 
-Copy-paste the whole block — it creates the dir, copies all three tools by their real resolved paths plus the semgrep ruleset, and sets execute bits:
+Copy-paste the whole block; it creates the dir, copies all three tools by their real resolved paths plus the semgrep ruleset, and sets execute bits:
 
 ```bash
 mkdir -p containment/execution-box/gate-tools
 cp "$(command -v golangci-lint)" containment/execution-box/gate-tools/                                   # $HOME/go/bin/golangci-lint
-cp "$(command -v gods)"          containment/execution-box/gate-tools/                                   # $HOME/.local/bin/gods
+cp "$(command -v dep-scan)"      containment/execution-box/gate-tools/                                   # $HOME/.local/bin/dep-scan
 cp    $HOME/Code/Public/code-scanner/cli/code-scanner   containment/execution-box/gate-tools/
 cp -r $HOME/Code/Public/code-scanner/cli/semgrep-rules  containment/execution-box/gate-tools/
 chmod +x containment/execution-box/gate-tools/code-scanner \
          containment/execution-box/gate-tools/golangci-lint \
-         containment/execution-box/gate-tools/gods
+         containment/execution-box/gate-tools/dep-scan
 ```
 
-> These copied binaries are host-specific and large (golangci-lint is ~40 MB), so `containment/execution-box/gate-tools/*` is **git-ignored** — they will not show up as changes to commit.
+> These copied binaries are host-specific and large (golangci-lint is ~40 MB), so `containment/execution-box/gate-tools/*` is **git-ignored**: they will not show up as changes to commit.
 
 **Verify** the launcher resolves all three (no "missing" lines):
 
 ```bash
 containment/execution-box/run.sh --print-toolchain-plan
-# expect (verified on this host):
-#   TC-001 PLAN: mount golangci-lint=…/gate-tools/golangci-lint
-#   TC-002 PLAN: golangci-lint version=golangci-lint has version 2.12.2 …
-#   TC-001 PLAN: mount gods=…/gate-tools/gods
-#   TC-001 PLAN: mount code-scanner=…/gate-tools/code-scanner
+# expect:
+#   TC-001 PLAN: mount golangci-lint=.../gate-tools/golangci-lint
+#   TC-002 PLAN: golangci-lint version=golangci-lint has version 2.12.2 ...
+#   TC-001 PLAN: mount dep-scan=.../gate-tools/dep-scan
+#   TC-001 PLAN: mount code-scanner=.../gate-tools/code-scanner
 #   TC-002 PLAN: code-scanner version=code-scanner 1.0.0
 ```
 
-> **In-box execution caveat (does not block Phase 0 probes).** The box image is `golang:1.26-alpine` with **no python3**, so `code-scanner` (a `#!/usr/bin/env python3` script) can be *mounted and presence-validated* inside the box but cannot actually *scan* there. This is fine for the L6 probes: the in-box gate runs agent-builder's own `make check`, which does **not** invoke `code-scanner`, and the probe only checks the tool is present on PATH. `code-scanner` only needs to execute when the box later runs the Gate against a built block — at which point add `RUN apk add --no-cache python3` to [containment/execution-box/Containerfile](../../containment/execution-box/Containerfile) (a separate, tracked change).
+> **In-box execution caveat (does not block Phase 0 probes).** The box image is `golang:1.26-alpine` with **no python3**, so `code-scanner` (a `#!/usr/bin/env python3` script) can be *mounted and presence-validated* inside the box but cannot actually *scan* there. This is fine for the L6 probes: the in-box gate runs agent-builder's own `make check`, which does **not** invoke `code-scanner`, and the probe only checks the tool is present on PATH. `code-scanner` only needs to execute when the box later runs the Gate against a built block, at which point add `RUN apk add --no-cache python3` to [containment/execution-box/Containerfile](../../containment/execution-box/Containerfile) (a separate, tracked change).
 >
-> (If you ever need the first two fresh: `golangci-lint` → `go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest`; `gods` → `curl -fsSL https://raw.githubusercontent.com/tkdtaylor/dep-scan/main/install.sh | bash`.)
+> (If you ever need the first two fresh: `golangci-lint` -> `go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest`; `dep-scan` -> `curl -fsSL https://raw.githubusercontent.com/tkdtaylor/dep-scan/main/install.sh | bash`.)
 
 ### 1c. Configure a git remote for PR publication
 
@@ -185,24 +179,20 @@ gh repo view tkdtaylor/agent-builder-l6-sandbox --json visibility,defaultBranchR
 
 ---
 
-## Section 2 — Pre-flight gate
+## Section 2 - Pre-flight gate
 
-**What:** `make l6-preflight` (task 043) re-checks every prerequisite — tool presence, rootless Podman, git remote, and the baseline gate — and refuses to call the host READY until all pass. It catches the snap-confine `srt` condition defensively (moot on this host) and exits non-zero while anything is missing.
-
-**On this host, export `srt` onto PATH first** (the nvm gotcha — otherwise the `srt` row reports MISSING), then run the gate:
+**What:** `make l6-preflight` (task 043, updated in task 197) re-checks every prerequisite: tool presence (`podman`, `runsc`, `bwrap`, `claude`, `gh`), rootless Podman, git remote, and the baseline gate, refusing to call the host READY until all pass.
 
 ```bash
-export PATH="$HOME/.nvm/versions/node/v24.14.0/bin:$PATH"
 make l6-preflight
 ```
 
-**Verified output on this host (2026-06-16, after Section 1 + srt on PATH)** — all 10 rows PASS, exit 0:
+**Expected READY output (9 rows PASS, exit 0):**
 
 ```
 PASS   podman (binary)
 PASS   runsc
 PASS   bwrap
-PASS   srt
 PASS   claude
 PASS   gh
 PASS   git-remote
@@ -212,20 +202,20 @@ PASS   make-fitness
 READY
 ```
 
-If you skip the `srt` export you'll instead see `MISSING srt …` and a final `NOT READY` — that's the nvm gotcha, not a real gap. `runsc` reports PASS for **presence**; the live-runtime registration (1a) is exercised later by the 016/032 probes, not by preflight.
+`runsc` reports PASS for **presence**; the live-runtime registration (1a) is exercised later by the 016/032 probes, not by preflight.
 
-The baseline gate is also confirmed by preflight (`make-check` / `make-fitness` rows), but you can run them directly:
+The baseline gate is also confirmed by preflight (`make-check` / `make-fitness` rows), or you can run them directly:
 
 ```bash
 make check      # expect: All checks passed.
-make fitness    # expect: Fitness checks passed.   (includes F-005 fitness-audit-isolation)
+make fitness    # expect: Fitness checks passed.
 ```
 
 ---
 
-## Section 3 — Run the Phase 0 live probes
+## Section 3 - Run the Phase 0 live probes
 
-**What:** `make l6-probe` (task 044) runs all 10 closing-order steps in order — the 9 binary probes plus the 030 ledger step — gating each on its prerequisites (a probe whose prereq is absent is `SKIP`, not `FAIL`, and the run continues), and writes a paste-ready evidence file. It calls `l6-preflight` first and refuses to run real probes if the host is NOT READY.
+**What:** `make l6-probe` (task 044, updated in task 197) runs all 10 closing-order steps in order (the 9 binary probes plus the 030 ledger step), gating each on its prerequisites (a probe whose prereq is absent is `SKIP`, not `FAIL`, and the run continues), and writes a paste-ready evidence file. It calls `l6-preflight` first and refuses to run real probes if the host is NOT READY.
 
 ```bash
 make l6-probe
@@ -233,9 +223,9 @@ make l6-probe
 #   writes evidence to docs/plans/l6-evidence.txt
 ```
 
-**Closing order (the exact 10 steps):** 014 → 015 → 016 → 021 → 030 (ledger) → 022 → 028 → 033 → 034 → 032 (capstone).
+**Closing order (the exact 10 steps):** 014 -> 015 -> 016 -> 021 -> 030 (ledger) -> 022 -> 028 -> 033 -> 034 -> 032 (capstone).
 
-**Host-side execution (Claude and gate placement).** In probes 022, 028, 032, and 034, the **`claude` CLI executor runs on this host** (your machine) — it is **not** inside the Podman execution-box. The orchestrator invokes `claude run --prompt "..." …` as a host-side process, which produces a branch to the host's git, and then runs the gate (linter/tests/scanner) **inside** the Podman sandbox. This separation is load-bearing: the executor needs to edit files and produce a branch (host operations); the gate needs to run in a trusted sandbox (box operations). For probes 022 and 028, the executor writes a stub/real task to the host's `AGENT_BUILDER_TASK_ROOT`. For probe 032, the executor completes a real task against a real remote. All three use `AGENT_BUILDER_CLAUDE_CLI=claude` (the real CLI) and require `ANTHROPIC_API_KEY` set in your environment. Do **not** try to run `claude` inside the box — the box has read-only rootfs and no network (only `--dns none`), so it cannot reach the Anthropic API.
+**Host-side execution (Claude and gate placement).** In probes 022, 028, 032, and 034, the **`claude` CLI executor runs on this host** (host-side process) when no sandbox runner is bound for those legacy Phase 0 probes, while the production `agent-builder run` path dispatches commands through the configured `sandbox.Runner` (`exec-sandbox` or rootless Podman). All three Claude probes use `AGENT_BUILDER_CLAUDE_CLI=claude` (the real CLI) and accept either `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` set in your environment (`CLAUDE_CODE_OAUTH_TOKEN` is preferred on subscription hosts).
 
 The evidence file has **one pipe-delimited row per step** (`TASK-<id> | <command> | <final-output-line> | <status>`), paste-ready for the tracker's `Verified by` column. The exact command and success criterion for each probe (reproduced below) are the authoritative reference in [phase0-l6-verification-checklist.md](phase0-l6-verification-checklist.md) — `make l6-probe` runs these same commands:
 

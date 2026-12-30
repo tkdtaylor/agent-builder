@@ -1,7 +1,7 @@
 # Test Spec 152: Telegram `pairing` mode — in-chat owner-approve flow
 
-**Linked task:** [`docs/tasks/backlog/152-telegram-pairing-mode.md`](../backlog/152-telegram-pairing-mode.md)
-**Governing ADR:** [`docs/architecture/decisions/063-telegram-sender-id-channel-auth-modes.md`](../architecture/decisions/063-telegram-sender-id-channel-auth-modes.md)
+**Linked task:** [`docs/tasks/completed/152-telegram-pairing-mode.md`](../completed/152-telegram-pairing-mode.md)
+**Governing ADR:** [`docs/architecture/decisions/063-telegram-sender-id-channel-auth-modes.md`](../../architecture/decisions/063-telegram-sender-id-channel-auth-modes.md)
 **Written:** 2026-07-01
 **Status:** ready for implementation
 

@@ -1,6 +1,6 @@
 # Test spec — Task 075: F-008 fitness — diagrams render (`fitness-diagrams-render`)
 
-**Linked task:** `docs/tasks/backlog/075-fitness-diagrams-render.md`
+**Linked task:** [`docs/tasks/completed/075-fitness-diagrams-render.md`](../completed/075-fitness-diagrams-render.md)
 **Written:** 2026-06-24
 **Status:** ready
 

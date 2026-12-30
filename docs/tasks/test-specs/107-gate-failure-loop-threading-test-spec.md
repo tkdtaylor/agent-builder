@@ -1,6 +1,6 @@
 # Test spec — Task 107: Gate-failure feedback: Task contract + loop threading
 
-**Linked task:** `docs/tasks/backlog/107-gate-failure-loop-threading.md`  
+**Linked task:** [`docs/tasks/completed/107-gate-failure-loop-threading.md`](../completed/107-gate-failure-loop-threading.md)  
 **Written:** 2026-06-28  
 **Status:** ready  
 **Governing ADR:** ADR 052 (gate-failure feedback contract)  

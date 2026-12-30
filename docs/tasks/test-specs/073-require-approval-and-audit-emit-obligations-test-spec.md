@@ -1,6 +1,6 @@
 # Test spec — Task 073: require_approval + audit_emit obligations
 
-**Linked task:** `docs/tasks/backlog/073-require-approval-and-audit-emit-obligations.md`
+**Linked task:** [`docs/tasks/completed/073-require-approval-and-audit-emit-obligations.md`](../completed/073-require-approval-and-audit-emit-obligations.md)
 **Written:** 2026-06-19
 **Status:** ready
 

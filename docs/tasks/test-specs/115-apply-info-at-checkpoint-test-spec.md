@@ -1,6 +1,6 @@
 # Test spec — Task 115: Apply-info-at-checkpoint (queue + fold + amendment sub-goal)
 
-**Linked task:** `docs/tasks/backlog/115-apply-info-at-checkpoint.md`
+**Linked task:** [`docs/tasks/completed/115-apply-info-at-checkpoint.md`](../completed/115-apply-info-at-checkpoint.md)
 **Written:** 2026-06-28
 **Status:** ready
 **Governing ADRs:** ADR 054 §4 (checkpoint-augment semantics; queue-don't-interrupt;

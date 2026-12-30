@@ -1,6 +1,6 @@
 # Test Spec 127: StateClarifying registry state + route MsgConfirm
 
-**Linked task:** [`docs/tasks/backlog/127-state-clarifying-route-msgconfirm.md`](../backlog/127-state-clarifying-route-msgconfirm.md)
+**Linked task:** [`docs/tasks/completed/127-state-clarifying-route-msgconfirm.md`](../completed/127-state-clarifying-route-msgconfirm.md)
 **Written:** 2026-06-29
 **ADR:** 058 — Conversational human-gated orchestrate front door (extends ADR 054/055/046)
 

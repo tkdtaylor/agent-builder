@@ -1,6 +1,6 @@
 # Test Spec 118: Plan-derived authorization on orchestrate
 
-**Linked task:** [`docs/tasks/backlog/118-orchestrate-plan-derived-authz.md`](../backlog/118-orchestrate-plan-derived-authz.md)
+**Linked task:** [`docs/tasks/completed/118-orchestrate-plan-derived-authz.md`](../completed/118-orchestrate-plan-derived-authz.md)
 **Written:** 2026-06-29
 **ADR:** [055](../../architecture/decisions/055-orchestrate-plan-derived-authorization.md)
 

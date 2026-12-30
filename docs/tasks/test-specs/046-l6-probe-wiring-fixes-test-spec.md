@@ -1,6 +1,6 @@
 # Test Spec 046: l6-probe.sh live-run wiring fixes
 
-**Linked task:** [`docs/tasks/backlog/046-l6-probe-wiring-fixes.md`](../backlog/046-l6-probe-wiring-fixes.md)
+**Linked task:** [`docs/tasks/completed/046-l6-probe-wiring-fixes.md`](../completed/046-l6-probe-wiring-fixes.md)
 **Written:** 2026-06-17
 **Status:** ready
 

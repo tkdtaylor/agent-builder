@@ -1,6 +1,6 @@
 # Test spec — Task 093: Usage/quota tracking
 
-**Linked task:** `docs/tasks/backlog/093-usage-quota-tracking.md`
+**Linked task:** [`docs/tasks/completed/093-usage-quota-tracking.md`](../completed/093-usage-quota-tracking.md)
 **Written:** 2026-06-27
 **Status:** ready
 

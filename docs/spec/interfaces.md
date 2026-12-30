@@ -1,9 +1,9 @@
 # Interfaces
 
 **Project:** agent-builder
-**Last updated:** 2026-06-30 (goal-alignment — gemini-cli marked deprecated (→ agy, ADR 057); antigravity-cli added to the HarnessDriver enum; Completer noted as the only non-coding path)
+**Last updated:** 2026-12-30 (task 197: CLI synopsis, runtime collaborators, and L6 script contracts reconciled)
 
-The system's contact surface — everything that calls into the system, everything the system calls out to, and the public boundaries within the system. Each interface is a stable contract: changes here are breaking changes.
+The system's contact surface: everything that calls into the system, everything the system calls out to, and the public boundaries within the system. Each interface is a stable contract: changes here are breaking changes.
 
 Not in this file:
 - What the interfaces *do* (that's in [behaviors.md](behaviors.md))
@@ -14,8 +14,7 @@ Not in this file:
 
 ## Inbound interfaces
 
-The CLI is agent-builder's only inbound surface. It exposes no network API and serves
-no wire protocol.
+The CLI is agent-builder's primary process surface (paired with outbound polling against Telegram Bot API when `AGENT_BUILDER_INBOUND=telegram`). It exposes no inbound listening network port.
 
 ### CLI
 
@@ -23,13 +22,13 @@ no wire protocol.
 agent-builder <subcommand> [flags] [args]
 
 Subcommands:
-  run                   dispatch one supervisor loop
-  orchestrate           drive the Tier-1 orchestrator: goal-intake -> plan -> N workers
-  daemon                run the long-lived control-plane daemon (lock, signals, scheduler, rehydration)
-  ask                   ask a brain a question (single-shot, non-coding) and print the answer
-  version               print the agent-builder version
-  verify <repo>         run the verification gate against a repo
-  verify-checkpoint     verify a signed checkpoint against an Ed25519 public key
+  run                         dispatch one supervisor loop
+  orchestrate                 drive the Tier-1 orchestrator: goal-intake -> plan -> N workers
+  daemon                      run the long-lived control-plane daemon (lock, signals, scheduler, rehydration)
+  ask [--entry <id>] <prompt> ask a brain a question (single-shot, non-coding) and print the answer
+  version                     print the agent-builder version
+  verify <repo>               run the verification gate against a repo
+  verify-checkpoint           verify a signed checkpoint against an Ed25519 public key
 ```
 
 | Subcommand / flag | Type | Default | Effect |
@@ -1456,7 +1455,7 @@ func RunFromEnv(ctx context.Context, stdout io.Writer) error
   this field; a blank ID or Spec is a hard error that prevents the worker from starting.
 - **Concurrent worker isolation (ADR 067, task 188):** when `AuditSink` is non-nil, `Run` reuses it directly rather than constructing an uncoordinated per-worker `BlockSink` over `AuditRecordPath`; `orchestrate`/`daemon` pass a `nonSealingSink` wrapper so worker `Supervisor.Run` calls do not seal the shared `0600` chain before orchestrator shutdown. When `VaultSocket` or `PolicySocket` is empty, `startVault` and `decideGate` allocate dedicated `os.MkdirTemp` socket directories (`ab-vault-*`, `ab-policy-*`) removed on daemon `Stop()` (never PID-named socket paths). When `RouterStatePath` is set and a router was constructed (`rtr != nil`), `Run` persists quota usage via `rtr.MergeAndSaveState(config.RouterStatePath)`; when an explicit `Config.Executor` is injected (`rtr == nil`), `Run` skips router state persistence cleanly without panicking.
 - **Consumers:** `internal/cli` uses `RunFromEnv` as the default implementation of `agent-builder run`.
-- **Collaborators:** `tasksource.Source` (run-subcommand path) / `singleTaskSource` (orchestrate path), `executor.ClaudeCLI`, production `gate.Gate`, `sandboxruntime.Runner`, supervisor dispatch seams, `loop.RetryingLoop`, and `publisher.GitHubCLI`.
+- **Collaborators:** `tasksource.Source` (run-subcommand path) / `singleTaskSource` (orchestrate path), `registry.Catalog` + `router.Router` (`executor.ClaudeCLI`, `executor.AntigravityCLI`, `executor.OllamaNative`, `executor.CodexCLI`, `executor.CompleterExecutor`), production `gate.Gate` / `generaltask.OutputArtifactGate`, `execsandbox.Runner` / `podman.Runner`, supervisor dispatch seams, `loop.RetryingLoop`, and `publisher.GitHubCLI` / `generaltask.ArtifactResultSink`.
 - **Required behavior:** required configuration is validated before task selection mutates status or the Executor can start. The runtime selects at most one task, gives that task to the supervisor, publishes only after Executor success plus Gate pass plus non-empty branch capture, and records pick/attempt/verify/publish/finish evidence through the supervisor RunRecord streams when configured.
 
 ### Interface: branch publisher
@@ -1799,9 +1798,8 @@ make l6-preflight
 
 - Operator-invoked diagnostic. Checks all prerequisites from `docs/plans/phase0-l6-verification-checklist.md` and emits a structured readiness report.
 - **Not a gate prerequisite.** `make l6-preflight` is in `.PHONY` but is not listed as a prerequisite of `make check` or `make fitness`.
-- **Output format:** one row per prerequisite: `PASS <name>`, `FAIL <name> — <hint>`, or `MISSING <name> — <hint>`. Final line is `READY` (exit 0) or `NOT READY` (exit 1).
-- **Prerequisites checked (in order):** tool presence via `command -v` for `podman`, `runsc`, `bwrap`, `srt`, `claude`, `gh`; rootless Podman via `podman info`; git remote configured via `git remote -v`; `make check` green; `make fitness` green.
-- **srt snap-confine detection:** if `srt --version` exits non-zero with the string `snap-confine has elevated permissions and is not confined`, the `srt` row reports `FAIL` with a snap-specific hint (install srt outside snap). Any other non-zero exit produces a generic `FAIL`.
+- **Output format:** one row per prerequisite: `PASS <name>`, `FAIL <name> - <hint>`, or `MISSING <name> - <hint>`. Final line is `READY` (exit 0) or `NOT READY` (exit 1).
+- **Prerequisites checked (in order):** tool presence via `command -v` for `podman`, `runsc`, `bwrap`, `claude`, `gh`; rootless Podman via `podman info`; git remote configured via `git remote -v`; `make check` green; `make fitness` green.
 - **rootless-Podman detection:** if `podman info` exits non-zero or prints a value other than `true`, the `podman-rootless` row reports `FAIL` with a rootless configuration hint.
 - **Testability seam (REQ-043-05):** setting `L6_PREFLIGHT_PATH` to a directory of stub binaries replaces PATH entirely for the script's duration. This allows TC-043-01 through TC-043-04 to run with only stub binaries and no live host tooling.
 
@@ -1812,13 +1810,13 @@ scripts/l6-probe.sh [--dry-run] [--help]
 make l6-probe
 ```
 
-- Operator-invoked evidence collector. Runs (or in `--dry-run` simulates) all 10 Phase 0 L6 probe steps in the closing order from `docs/plans/phase0-l6-verification-checklist.md`: 014 → 015 → 016 → 021 → 030 (ledger) → 022 → 028 → 033 → 034 → 032.
+- Operator-invoked evidence collector. Runs (or in `--dry-run` simulates) all 10 Phase 0 L6 probe steps in the closing order from `docs/plans/phase0-l6-verification-checklist.md`: 014 -> 015 -> 016 -> 021 -> 030 (ledger) -> 022 -> 028 -> 033 -> 034 -> 032.
 - **Not a gate prerequisite.** `make l6-probe` is in `.PHONY` but is not listed as a prerequisite of `make check` or `make fitness`.
 - **Preflight gate:** calls `scripts/l6-preflight.sh` before running any real probes and exits non-zero with an informative message (referencing `make l6-preflight`) if preflight is NOT READY. `--dry-run` bypasses the preflight gate.
 - **Gating rules (per-probe prerequisites):**
   - 014, 015, 016, 033: require `podman` on PATH and rootless Podman; 016 also requires `runsc`.
-  - 021: requires `srt`. The snap-confine blocker is a SKIP reason, not FAIL.
-  - 022, 028: require authenticated `claude` CLI.
+  - 021: requires `bwrap` (`srt` retired).
+  - 022, 028: require `claude` CLI and either `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`.
   - 034: requires `gh` (authenticated) and a configured git remote.
   - 032: requires all of the above (capstone).
   - 030 (ledger update): requires 014, 015, 016, and 021 to have all completed without SKIP or FAIL; if any are SKIP, 030 is also SKIP.

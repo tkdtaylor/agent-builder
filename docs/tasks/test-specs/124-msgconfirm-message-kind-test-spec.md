@@ -1,6 +1,6 @@
 # Test Spec 124: MsgConfirm message kind (protocol only)
 
-**Linked task:** [`docs/tasks/backlog/124-msgconfirm-message-kind.md`](../backlog/124-msgconfirm-message-kind.md)
+**Linked task:** [`docs/tasks/completed/124-msgconfirm-message-kind.md`](../completed/124-msgconfirm-message-kind.md)
 **Written:** 2026-06-29
 **ADR:** 058 — Conversational human-gated orchestrate front door (to be authored by the task 124 executor before implementation; extends ADR 054/055/046)
 

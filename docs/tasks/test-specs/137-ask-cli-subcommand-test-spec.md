@@ -1,6 +1,6 @@
 # Test spec — Task 137: `ask` CLI subcommand
 
-**Task:** `docs/tasks/backlog/137-ask-cli-subcommand.md`
+**Linked task:** [`docs/tasks/completed/137-ask-cli-subcommand.md`](../completed/137-ask-cli-subcommand.md)
 **Relates to:** ADR 059 (decision 2), tasks 135/136 (completers), `internal/cli/cli.go` dispatch, ADR 043 (registry/router).
 
 ## Context

@@ -1,6 +1,6 @@
 # Test Spec 177: register `coding-agent` as the first governed skill; route goal->skill selection through the registry
 
-**Linked task:** [`docs/tasks/backlog/177-coding-as-first-skill.md`](../backlog/177-coding-as-first-skill.md)
+**Linked task:** [`docs/tasks/completed/177-coding-as-first-skill.md`](../completed/177-coding-as-first-skill.md)
 **Written:** 2026-07-11
 **Status:** ready for implementation
 

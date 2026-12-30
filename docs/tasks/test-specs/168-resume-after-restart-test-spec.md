@@ -1,6 +1,6 @@
 # Test Spec 168: rehydrate and idempotently resume in-flight runs from RunStore
 
-**Linked task:** [`docs/tasks/backlog/168-resume-after-restart.md`](../backlog/168-resume-after-restart.md)
+**Linked task:** [`docs/tasks/completed/168-resume-after-restart.md`](../completed/168-resume-after-restart.md)
 **Written:** 2026-07-11
 **Status:** ready for implementation
 

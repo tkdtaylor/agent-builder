@@ -1,6 +1,6 @@
 # Test Spec 122: Feed the policy daemon the plan-scoped allow set
 
-**Linked task:** [`docs/tasks/backlog/122-orchestrate-policy-plan-scoped-allow.md`](../backlog/122-orchestrate-policy-plan-scoped-allow.md)
+**Linked task:** [`docs/tasks/completed/122-orchestrate-policy-plan-scoped-allow.md`](../completed/122-orchestrate-policy-plan-scoped-allow.md)
 **Written:** 2026-06-29
 **ADR:** [055](../../architecture/decisions/055-orchestrate-plan-derived-authorization.md) (seam 1, daemon side; split from task 118)
 

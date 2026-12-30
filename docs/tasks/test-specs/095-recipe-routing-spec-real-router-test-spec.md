@@ -1,6 +1,6 @@
 # Test spec — Task 095: Recipe RoutingSpec wired to the real router
 
-**Linked task:** `docs/tasks/backlog/095-recipe-routing-spec-real-router.md`
+**Linked task:** [`docs/tasks/completed/095-recipe-routing-spec-real-router.md`](../completed/095-recipe-routing-spec-real-router.md)
 **Written:** 2026-06-27
 **Status:** ready
 

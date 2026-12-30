@@ -1,6 +1,6 @@
 # Test Spec 164: fail-closed validation of the `tier_select` obligation value
 
-**Linked task:** [`docs/tasks/backlog/164-sandbox-tier-select-fail-closed.md`](../backlog/164-sandbox-tier-select-fail-closed.md)
+**Linked task:** [`docs/tasks/completed/164-sandbox-tier-select-fail-closed.md`](../completed/164-sandbox-tier-select-fail-closed.md)
 **Written:** 2026-07-11
 **Status:** ready for implementation
 

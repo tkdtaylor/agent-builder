@@ -1,6 +1,6 @@
 # Test Spec 162: persist and load router quota state across process invocations
 
-**Linked task:** [`docs/tasks/backlog/162-router-quota-state-persistence.md`](../backlog/162-router-quota-state-persistence.md)
+**Linked task:** [`docs/tasks/completed/162-router-quota-state-persistence.md`](../completed/162-router-quota-state-persistence.md)
 **Written:** 2026-07-02
 **Status:** ready for implementation
 

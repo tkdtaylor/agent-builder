@@ -1,6 +1,6 @@
 # Test Spec 119: Route the dispatched sub-goal task to the worker
 
-**Linked task:** [`docs/tasks/backlog/119-orchestrate-route-task-to-worker.md`](../backlog/119-orchestrate-route-task-to-worker.md)
+**Linked task:** [`docs/tasks/completed/119-orchestrate-route-task-to-worker.md`](../completed/119-orchestrate-route-task-to-worker.md)
 **Written:** 2026-06-29
 **ADR:** [055](../../architecture/decisions/055-orchestrate-plan-derived-authorization.md) (seam 2)
 

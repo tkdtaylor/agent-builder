@@ -1,6 +1,6 @@
 # Test spec — Task 064: ADR-036 vault integration decision
 
-**Linked task:** `docs/tasks/backlog/064-adr036-vault-integration.md`
+**Linked task:** [`docs/tasks/completed/064-adr036-vault-integration.md`](../completed/064-adr036-vault-integration.md)
 **Written:** 2026-06-19
 **Status:** ready
 

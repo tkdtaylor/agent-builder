@@ -1,6 +1,6 @@
 # Test Spec 036: Podman adapter swap in default run wiring
 
-**Linked task:** [`docs/tasks/backlog/036-podman-adapter-swap.md`](../backlog/036-podman-adapter-swap.md)
+**Linked task:** [`docs/tasks/completed/036-podman-adapter-swap.md`](../completed/036-podman-adapter-swap.md)
 **Written:** 2026-06-16
 **Status:** ready
 

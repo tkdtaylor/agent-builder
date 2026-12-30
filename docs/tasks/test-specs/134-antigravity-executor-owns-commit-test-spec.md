@@ -1,6 +1,6 @@
 # Test spec — Task 134: Antigravity executor owns the branch + commit
 
-**Task:** `docs/tasks/backlog/134-antigravity-executor-owns-commit.md`
+**Linked task:** [`docs/tasks/completed/134-antigravity-executor-owns-commit.md`](../completed/134-antigravity-executor-owns-commit.md)
 **Relates to:** task 133 (the `AntigravityCLI` harness — currently trusts agy's `BRANCH:` line);
 task 106 / REQ-106-04 (the OllamaNative precedent — the loop owns the commit, not the model);
 ADR 057.

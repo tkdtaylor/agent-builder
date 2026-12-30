@@ -1,6 +1,6 @@
 # Test Spec 167: `internal/runstore`, a file-backed durable run journal
 
-**Linked task:** [`docs/tasks/backlog/167-runstore-run-journal.md`](../backlog/167-runstore-run-journal.md)
+**Linked task:** [`docs/tasks/completed/167-runstore-run-journal.md`](../completed/167-runstore-run-journal.md)
 **Written:** 2026-07-11
 **Status:** ready for implementation
 

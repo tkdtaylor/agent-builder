@@ -1,6 +1,6 @@
 # Test spec — Task 136: agy single-shot completer (`agy --print --model`)
 
-**Task:** `docs/tasks/backlog/136-agy-single-shot-completer.md`
+**Linked task:** [`docs/tasks/completed/136-agy-single-shot-completer.md`](../completed/136-agy-single-shot-completer.md)
 **Relates to:** ADR 059, ADR 057, `antigravity_cli.go` (`agy --print`, subscription env, sanitizer).
 
 ## Context

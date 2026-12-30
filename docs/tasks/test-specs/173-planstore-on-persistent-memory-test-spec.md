@@ -1,6 +1,6 @@
 # Test Spec 173: back `orchestrator.PlanStore` with the durable, read-gated memory store
 
-**Linked task:** [`docs/tasks/backlog/173-planstore-on-persistent-memory.md`](../backlog/173-planstore-on-persistent-memory.md)
+**Linked task:** [`docs/tasks/completed/173-planstore-on-persistent-memory.md`](../completed/173-planstore-on-persistent-memory.md)
 **Written:** 2026-07-11
 **Status:** ready for implementation
 

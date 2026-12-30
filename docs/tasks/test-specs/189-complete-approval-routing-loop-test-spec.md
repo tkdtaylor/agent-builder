@@ -1,6 +1,6 @@
 # Test Spec 189: Complete end-to-end plan and sub-goal approval routing loop
 
-**Linked task:** [`docs/tasks/backlog/189-complete-approval-routing-loop.md`](../backlog/189-complete-approval-routing-loop.md)
+**Linked task:** [`docs/tasks/completed/189-complete-approval-routing-loop.md`](../completed/189-complete-approval-routing-loop.md)
 **Written:** 2026-12-30
 **Status:** ready for implementation
 

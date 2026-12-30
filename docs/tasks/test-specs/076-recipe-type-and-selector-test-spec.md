@@ -1,6 +1,6 @@
 # Test spec — Task 076: Recipe type + in-process selector
 
-**Linked task:** `docs/tasks/backlog/076-recipe-type-and-selector.md`
+**Linked task:** [`docs/tasks/completed/076-recipe-type-and-selector.md`](../completed/076-recipe-type-and-selector.md)
 **Written:** 2026-06-27
 **Revised:** 2026-06-27 (post-review — split coding-agent registration into task 077;
 resolved leaf-purity contradiction; clarified allowed imports); 2026-06-27 (ADR 043

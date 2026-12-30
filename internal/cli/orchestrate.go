@@ -9,9 +9,11 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"encoding/hex"
@@ -385,12 +387,12 @@ func runOrchestrate(config Config, args []string) int {
 		return usage(config.Stderr, fmt.Errorf("orchestrate accepts no positional arguments"))
 	}
 
-	// Task 157: one top-level context governs the whole control plane. It is threaded
-	// into the Telegram inbound adapter at assembly (via assembleOverrides.ctx) AND handed
-	// to runControlLoop below: the SAME context on both sides, so a cancel tears the
-	// adapter's internal re-poll loop and the control loop down together. defer cancel()
-	// releases the adapter's poll goroutine on every exit path.
-	ctx, cancel := context.WithCancel(context.Background())
+	// Task 157/197: one top-level signal-aware context governs the whole control
+	// plane. It is threaded into the Telegram inbound adapter at assembly (via
+	// assembleOverrides.ctx) AND handed to runControlLoop below: the SAME context
+	// on both sides, so SIGINT/SIGTERM or cancel tears the adapter's internal
+	// re-poll loop and the control loop down together cleanly.
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
 	ov := runOrchestrateOverrides

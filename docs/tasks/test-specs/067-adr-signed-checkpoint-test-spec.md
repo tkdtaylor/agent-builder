@@ -1,6 +1,6 @@
 # Test spec — Task 067: ADR for audit-trail signed-checkpoint integration
 
-**Linked task:** `docs/tasks/backlog/067-adr-signed-checkpoint.md`
+**Linked task:** [`docs/tasks/completed/067-adr-signed-checkpoint.md`](../completed/067-adr-signed-checkpoint.md)
 **Written:** 2026-06-19
 **Status:** ready
 

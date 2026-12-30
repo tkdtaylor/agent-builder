@@ -92,8 +92,8 @@ make_probe_stub_dir() {
         esac
     done
 
-    # All tools that probes may need — create stubs for all by default
-    local all_tools=(podman runsc srt claude gh git go bwrap mktemp mkdir)
+    # All tools that probes may need - create stubs for all by default (srt and gods retired)
+    local all_tools=(podman runsc claude gh git go bwrap mktemp mkdir)
 
     for tool in "${all_tools[@]}"; do
         local skip=0
@@ -335,9 +335,9 @@ run_tc044_02() {
         ok=0
     fi
 
-    # Part B: srt absent → task 021 SKIP; others unaffected
+    # Part B: bwrap absent -> task 021 SKIP; others unaffected (srt retired)
     local tmpdir_b ev_b
-    tmpdir_b="$(make_probe_stub_dir missing:srt preflight_ready)"
+    tmpdir_b="$(make_probe_stub_dir missing:bwrap preflight_ready)"
     ev_b="$(mktemp)"
 
     local output_b exit_b
@@ -346,16 +346,16 @@ run_tc044_02() {
     rm -rf "$tmpdir_b" "$ev_b"
 
     if [ "$exit_b" -ne 0 ]; then
-        tc_fail "${tc}b" "expected exit 0 when srt absent; got $exit_b; output:\n$output_b"
+        tc_fail "${tc}b" "expected exit 0 when bwrap absent; got $exit_b; output:\n$output_b"
         ok=0
     fi
 
     if ! printf '%s' "$output_b" | grep "\[021\]" | grep -qi "SKIP"; then
-        tc_fail "${tc}b" "task 021 should be SKIP when srt absent; got:\n$(printf '%s' "$output_b" | grep "\[021\]")"
+        tc_fail "${tc}b" "task 021 should be SKIP when bwrap absent; got:\n$(printf '%s' "$output_b" | grep "\[021\]")"
         ok=0
     fi
 
-    # 030 depends on 014/015/016/021 all having RUN — if 021 is SKIP, 030 must also be SKIP
+    # 030 depends on 014/015/016/021 all having RUN - if 021 is SKIP, 030 must also be SKIP
     if ! printf '%s' "$output_b" | grep "\[030\]" | grep -qi "SKIP"; then
         tc_fail "${tc}b" "task 030 should be SKIP when 021 is skipped; got:\n$(printf '%s' "$output_b" | grep "\[030\]")"
         ok=0
@@ -363,11 +363,11 @@ run_tc044_02() {
 
     # 014 should still proceed (not SKIP)
     if printf '%s' "$output_b" | grep "\[014\]" | grep -qi "SKIP"; then
-        tc_fail "${tc}b" "task 014 should NOT be SKIP when only srt is absent; got:\n$(printf '%s' "$output_b" | grep "\[014\]")"
+        tc_fail "${tc}b" "task 014 should NOT be SKIP when only bwrap is absent; got:\n$(printf '%s' "$output_b" | grep "\[014\]")"
         ok=0
     fi
 
-    # Part C: gh absent → task 034 SKIP
+    # Part C: gh absent -> task 034 SKIP
     local tmpdir_c ev_c
     tmpdir_c="$(make_probe_stub_dir missing:gh preflight_ready)"
     ev_c="$(mktemp)"
@@ -396,7 +396,7 @@ run_tc044_02() {
     [ "$ok" -eq 1 ] && tc_pass "$tc"
 }
 
-# ─── TC-044-03: evidence file has 9 rows with correct structure ───────────────
+# TC-044-03: evidence file has 10 rows with correct structure
 
 run_tc044_03() {
     local tc="TC-044-03"
@@ -466,9 +466,7 @@ run_tc044_03() {
     fi
 
     # In dry-run mode with all prerequisites present (including AGENT_BUILDER_PUBLISH_REMOTE),
-    # each TASK- row must have the dry-run placeholder (SKIP rows appear only when a
-    # prerequisite tool or required env var is absent — that scenario is tested in TC-044-03b
-    # and TC-046-02).
+    # each TASK- row must have the dry-run placeholder.
     local dryrun_count
     dryrun_count="$(printf '%s\n' "$evidence" | grep '^TASK-' | grep -c "dry-run" 2>/dev/null || echo 0)"
     if [ "$dryrun_count" -ne 10 ]; then
@@ -479,13 +477,13 @@ run_tc044_03() {
     [ "$ok" -eq 1 ] && tc_pass "$tc"
 }
 
-# ─── TC-044-03b: evidence file SKIP rows include skip reason ──────────────────
+# TC-044-03b: evidence file SKIP rows include skip reason
 
 run_tc044_03b() {
     local tc="TC-044-03b"
     local tmpdir
-    # runsc absent → 016 SKIP; srt absent → 021 SKIP
-    tmpdir="$(make_probe_stub_dir missing:runsc missing:srt preflight_ready)"
+    # runsc absent -> 016 SKIP; bwrap absent -> 021 SKIP
+    tmpdir="$(make_probe_stub_dir missing:runsc missing:bwrap preflight_ready)"
 
     local evidence_file
     evidence_file="$(mktemp)"
@@ -540,8 +538,8 @@ run_tc044_03b() {
         tc_fail "$tc" "task 021 row should be SKIP; got: $row_021"
         ok=0
     fi
-    if ! printf '%s' "$row_021" | grep -qi "srt"; then
-        tc_fail "$tc" "task 021 SKIP row should mention 'srt'; got: $row_021"
+    if ! printf '%s' "$row_021" | grep -qi "bwrap"; then
+        tc_fail "$tc" "task 021 SKIP row should mention 'bwrap'; got: $row_021"
         ok=0
     fi
 
@@ -945,59 +943,43 @@ run_tc046_03() {
         ok=0
     fi
 
-    # Part B: probe 028 NOT skipped when srt absent but claude present and ANTHROPIC_API_KEY set
+    # Part B: neither 021, 022, nor 028 is skipped when srt and gods are absent and OAuth is set
     local tmpdir_b ev_b
-    tmpdir_b="$(make_probe_stub_dir missing:srt preflight_ready)"
+    tmpdir_b="$(make_probe_stub_dir missing:srt missing:gods preflight_ready)"
     ev_b="$(mktemp)"
 
     local output_b exit_b
-    output_b="$(L6_PROBE_PATH="$tmpdir_b" L6_EVIDENCE_FILE="$ev_b" \
+    output_b="$(env -u ANTHROPIC_API_KEY \
+        L6_PROBE_PATH="$tmpdir_b" L6_EVIDENCE_FILE="$ev_b" \
         AGENT_BUILDER_PUBLISH_REMOTE="git@github.com:example/repo.git" \
-        ANTHROPIC_API_KEY="test-key" \
+        CLAUDE_CODE_OAUTH_TOKEN="oauth-test-token" \
         bash "$PROBE" --dry-run 2>&1)" && exit_b=$? || exit_b=$?
 
     rm -rf "$tmpdir_b"
     rm -f "$ev_b"
 
     if [ "$exit_b" -ne 0 ]; then
-        tc_fail "${tc}b" "expected exit 0 when srt absent; got $exit_b; output:\n$output_b"
+        tc_fail "${tc}b" "expected exit 0 when srt/gods absent; got $exit_b; output:\n$output_b"
         ok=0
     fi
 
-    # 028 must NOT be SKIP when srt is absent (srt is no longer a prerequisite for 028)
-    if printf '%s' "$output_b" | grep "\[028\]" | grep -qi "SKIP"; then
-        tc_fail "${tc}b" "probe 028 should NOT be SKIP when only srt is absent (srt gating on 028 was stale); got:\n$(printf '%s' "$output_b" | grep "\[028\]")"
-        ok=0
-    fi
-
-    # Part C: probe 021 must still be SKIP when srt absent (its gate is legitimate)
-    if ! printf '%s' "$output_b" | grep "\[021\]" | grep -qi "SKIP"; then
-        tc_fail "${tc}c" "probe 021 should still be SKIP when srt absent; got:\n$(printf '%s' "$output_b" | grep "\[021\]")"
-        ok=0
-    fi
-
-    if ! printf '%s' "$output_b" | grep "\[021\]" | grep -qi "srt"; then
-        tc_fail "${tc}c" "probe 021 SKIP reason should mention 'srt'; got:\n$(printf '%s' "$output_b" | grep "\[021\]")"
-        ok=0
-    fi
+    for probe_tag in "\[021\]" "\[022\]" "\[028\]"; do
+        if printf '%s' "$output_b" | grep "$probe_tag" | grep -qi "SKIP"; then
+            tc_fail "${tc}b" "probe $probe_tag should NOT be SKIP when srt/gods absent and CLAUDE_CODE_OAUTH_TOKEN set; got:\n$(printf '%s' "$output_b" | grep "$probe_tag")"
+            ok=0
+        fi
+    done
 
     [ "$ok" -eq 1 ] && tc_pass "$tc"
 }
 
-# ─── TC-046-04: regression guard — TC-044-01..05 still green ─────────────────
-#
-# TC-044-01 through TC-044-05 are already called directly in main below.
-# This function is a named marker so the results summary attributes the
-# regression guard to TC-046-04. The actual assertions run inside the
-# run_tc044_0x functions; any failure there also counts against this TC.
+# TC-046-04: regression guard - TC-044-01..05 still green
 
 run_tc046_04_marker() {
-    # No separate test body — TC-044 functions are the regression guard.
-    # This is a placeholder so TC-046-04 appears explicitly in the report.
     :
 }
 
-# ─── TC-055-01: probe 022 and 028 carry the full env contract and no `--task-root` arg ──
+# TC-055-01: probe 022 and 028 carry the full env contract and honor ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN
 
 run_tc055_01() {
     local tc="TC-055-01"
@@ -1079,30 +1061,28 @@ run_tc055_01() {
         ok=0
     fi
 
-    # Part B: ANTHROPIC_API_KEY absence → SKIP for 022 and 028
+    # Part B: both ANTHROPIC_API_KEY and CLAUDE_CODE_OAUTH_TOKEN absent -> SKIP for 022 and 028
     local tmpdir_b ev_b
     tmpdir_b="$(make_probe_stub_dir preflight_ready)"
     ev_b="$(mktemp)"
 
     local output_b exit_b
-    output_b="$(L6_PROBE_PATH="$tmpdir_b" L6_EVIDENCE_FILE="$ev_b" \
+    output_b="$(env -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN \
+        L6_PROBE_PATH="$tmpdir_b" L6_EVIDENCE_FILE="$ev_b" \
         AGENT_BUILDER_PUBLISH_REMOTE="git@github.com:example/repo.git" \
-        env -u ANTHROPIC_API_KEY bash "$PROBE" --dry-run 2>&1)" && exit_b=$? || exit_b=$?
-
-    local ev_b_content
-    ev_b_content="$(cat "$ev_b" 2>/dev/null || true)"
+        bash "$PROBE" --dry-run 2>&1)" && exit_b=$? || exit_b=$?
 
     rm -rf "$tmpdir_b"
     rm -f "$ev_b"
 
     if [ "$exit_b" -ne 0 ]; then
-        tc_fail "${tc}b" "expected exit 0 when ANTHROPIC_API_KEY unset; got $exit_b; output:\n$output_b"
+        tc_fail "${tc}b" "expected exit 0 when Claude credentials unset; got $exit_b; output:\n$output_b"
         ok=0
     fi
 
-    # 022 and 028 must be SKIP with ANTHROPIC_API_KEY in the reason
+    # 022 and 028 must be SKIP with ANTHROPIC_API_KEY and CLAUDE_CODE_OAUTH_TOKEN in the reason
     if ! printf '%s' "$output_b" | grep "\[022\]" | grep -qi "SKIP"; then
-        tc_fail "${tc}b" "probe 022 should be SKIP when ANTHROPIC_API_KEY unset; got:\n$(printf '%s' "$output_b" | grep "\[022\]")"
+        tc_fail "${tc}b" "probe 022 should be SKIP when Claude credentials unset; got:\n$(printf '%s' "$output_b" | grep "\[022\]")"
         ok=0
     fi
 
@@ -1112,16 +1092,16 @@ run_tc055_01() {
     fi
 
     if ! printf '%s' "$output_b" | grep "\[028\]" | grep -qi "SKIP"; then
-        tc_fail "${tc}b" "probe 028 should be SKIP when ANTHROPIC_API_KEY unset; got:\n$(printf '%s' "$output_b" | grep "\[028\]")"
+        tc_fail "${tc}b" "probe 028 should be SKIP when Claude credentials unset; got:\n$(printf '%s' "$output_b" | grep "\[028\]")"
         ok=0
     fi
 
-    if ! printf '%s' "$output_b" | grep "\[028\]" | grep -qi "ANTHROPIC_API_KEY"; then
-        tc_fail "${tc}b" "probe 028 SKIP reason should mention 'ANTHROPIC_API_KEY'; got:\n$(printf '%s' "$output_b" | grep "\[028\]")"
+    if ! printf '%s' "$output_b" | grep "\[028\]" | grep -qi "CLAUDE_CODE_OAUTH_TOKEN"; then
+        tc_fail "${tc}b" "probe 028 SKIP reason should mention 'CLAUDE_CODE_OAUTH_TOKEN'; got:\n$(printf '%s' "$output_b" | grep "\[028\]")"
         ok=0
     fi
 
-    # Part C: ANTHROPIC_API_KEY empty string ("") → also SKIP
+    # Part C: empty strings ("") for both credentials -> also SKIP
     local tmpdir_c ev_c
     tmpdir_c="$(make_probe_stub_dir preflight_ready)"
     ev_c="$(mktemp)"
@@ -1130,24 +1110,54 @@ run_tc055_01() {
     output_c="$(L6_PROBE_PATH="$tmpdir_c" L6_EVIDENCE_FILE="$ev_c" \
         AGENT_BUILDER_PUBLISH_REMOTE="git@github.com:example/repo.git" \
         ANTHROPIC_API_KEY="" \
+        CLAUDE_CODE_OAUTH_TOKEN="" \
         bash "$PROBE" --dry-run 2>&1)" && exit_c=$? || exit_c=$?
 
     rm -rf "$tmpdir_c"
     rm -f "$ev_c"
 
     if [ "$exit_c" -ne 0 ]; then
-        tc_fail "${tc}c" "expected exit 0 when ANTHROPIC_API_KEY empty string; got $exit_c; output:\n$output_c"
+        tc_fail "${tc}c" "expected exit 0 when Claude credentials empty; got $exit_c; output:\n$output_c"
         ok=0
     fi
 
-    # 022 and 028 must be SKIP when ANTHROPIC_API_KEY is empty
     if ! printf '%s' "$output_c" | grep "\[022\]" | grep -qi "SKIP"; then
-        tc_fail "${tc}c" "probe 022 should be SKIP when ANTHROPIC_API_KEY is empty string; got:\n$(printf '%s' "$output_c" | grep "\[022\]")"
+        tc_fail "${tc}c" "probe 022 should be SKIP when Claude credentials empty; got:\n$(printf '%s' "$output_c" | grep "\[022\]")"
         ok=0
     fi
 
     if ! printf '%s' "$output_c" | grep "\[028\]" | grep -qi "SKIP"; then
-        tc_fail "${tc}c" "probe 028 should be SKIP when ANTHROPIC_API_KEY is empty string; got:\n$(printf '%s' "$output_c" | grep "\[028\]")"
+        tc_fail "${tc}c" "probe 028 should be SKIP when Claude credentials empty; got:\n$(printf '%s' "$output_c" | grep "\[028\]")"
+        ok=0
+    fi
+
+    # Part D (TC-197-03): CLAUDE_CODE_OAUTH_TOKEN alone (ANTHROPIC_API_KEY unset) -> NOT skipped
+    local tmpdir_d ev_d
+    tmpdir_d="$(make_probe_stub_dir preflight_ready)"
+    ev_d="$(mktemp)"
+
+    local output_d exit_d
+    output_d="$(env -u ANTHROPIC_API_KEY \
+        L6_PROBE_PATH="$tmpdir_d" L6_EVIDENCE_FILE="$ev_d" \
+        AGENT_BUILDER_PUBLISH_REMOTE="git@github.com:example/repo.git" \
+        CLAUDE_CODE_OAUTH_TOKEN="oauth-only-token" \
+        bash "$PROBE" --dry-run 2>&1)" && exit_d=$? || exit_d=$?
+
+    rm -rf "$tmpdir_d"
+    rm -f "$ev_d"
+
+    if [ "$exit_d" -ne 0 ]; then
+        tc_fail "${tc}d" "expected exit 0 under CLAUDE_CODE_OAUTH_TOKEN; got $exit_d; output:\n$output_d"
+        ok=0
+    fi
+
+    if printf '%s' "$output_d" | grep "\[022\]" | grep -qi "SKIP"; then
+        tc_fail "${tc}d" "probe 022 should NOT be SKIP when CLAUDE_CODE_OAUTH_TOKEN is set; got:\n$(printf '%s' "$output_d" | grep "\[022\]")"
+        ok=0
+    fi
+
+    if printf '%s' "$output_d" | grep "\[028\]" | grep -qi "SKIP"; then
+        tc_fail "${tc}d" "probe 028 should NOT be SKIP when CLAUDE_CODE_OAUTH_TOKEN is set; got:\n$(printf '%s' "$output_d" | grep "\[028\]")"
         ok=0
     fi
 

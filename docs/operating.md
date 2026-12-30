@@ -198,9 +198,9 @@ agent-builder daemon
 ```
 
 - **Single instance.** The daemon creates its lock file (`AGENT_BUILDER_DAEMON_LOCK`, default under the OS temp dir) with `O_CREATE|O_EXCL` and writes its PID. A second `agent-builder daemon` against the same lock path exits immediately with a clear error naming the path. After a hard crash, clear a stale lock file manually (there is no PID-liveness detection in v1).
-- **Graceful shutdown.** `Ctrl-C` (SIGINT) or `SIGTERM` cancels the control loop, waits for in-flight cleanup, prints a graceful-shutdown message, removes the lock file, and exits `0`.
-- **Crash recovery.** When `AGENT_BUILDER_RUN_STORE_DIR` is set, the daemon rehydrates in-flight runs from the durable journal at startup (re-dispatching only the sub-goals a prior process had not yet completed) before entering the steady-state loop.
-- **Note.** SIGTERM shuts down cleanly when the inbound channel is context-aware (Telegram). The line-oriented env/stdin channel blocks on stdin and is intended for local interactive use, not long-lived daemon operation.
+- **Graceful shutdown.** `Ctrl-C` (SIGINT) or `SIGTERM` cancels the derived control-loop context across both Telegram and the context-aware env/stdin channel (unblocking idle open stdin pipes and cancelling any active scheduler before draining in-flight actors), prints a graceful-shutdown message, removes the lock file, and exits `0`.
+- **Crash recovery.** When `AGENT_BUILDER_RUN_STORE_DIR` is set, the daemon rehydrates non-terminal runs from the durable journal at startup without blocking intake (`StatusRunning` re-drives only uncompleted sub-goals asynchronously; `StatusAwaitingApproval` and durable `PlanStore` pending plans restore approval mailboxes without auto-dispatch; `StatusNeedsHuman` projects `StateFailed` and notifies the operator once).
+- **Headless scheduled operation.** When `AGENT_BUILDER_SCHEDULE_PATH` is set under the default `env` channel with `/dev/null` stdin, `mergedMessageSource` keeps the daemon alive after stdin EOF so scheduled goals continue firing until `SIGINT`/`SIGTERM`.
 
 ### Scheduled goals
 
@@ -220,4 +220,4 @@ export AGENT_BUILDER_SCHEDULE_PATH=/etc/agent-builder/schedule.json
 agent-builder daemon
 ```
 
-Fired entries flow through the same goal-intake path as any channel goal (no parallel dispatch). A malformed schedule file fails the daemon fast at startup. Firing state is not persisted across a restart, so a restart near a schedule boundary can fire an entry twice (a v1 limitation). For richer cron-style syntax, a cron parser is a dependency-approval follow-on.
+Fired entries flow through the same goal-intake path as any channel goal (no parallel dispatch). A malformed schedule file fails the daemon fast at startup. Daily `at` entries whose local `HH:MM` target has already passed on the startup day are pre-seeded so starting or restarting after `HH:MM` waits until the next day rather than misfiring retroactively; `every` intervals start fresh from process startup (firing state is not persisted across restarts). For richer cron-style syntax, a cron parser is a dependency-approval follow-on.
