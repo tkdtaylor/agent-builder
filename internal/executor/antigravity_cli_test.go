@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/tkdtaylor/agent-builder/internal/registry"
+	"github.com/tkdtaylor/agent-builder/internal/sandbox"
 	"github.com/tkdtaylor/agent-builder/internal/secrets"
 	"github.com/tkdtaylor/agent-builder/internal/supervisor"
 )
@@ -115,11 +117,20 @@ func TestAntigravitySubscriptionModeRunsHeadless(t *testing.T) {
 	worktree := t.TempDir()
 	initGitRepo(t, worktree)
 
-	// Stub subprocess: exits 0, outputs the branch marker, writes a file to trigger commit.
+	// Stub sandbox runner: writes work.txt inside req.Worktree, emits the branch
+	// marker on stdout, and records the sandbox.Request so TC-133-02 can assert
+	// the sandboxed headless agy command shape (including --dangerously-skip-permissions,
+	// which is passed only inside a sandbox.Runner as of task 187).
 	stubOut := "Running Antigravity...\nBRANCH: " + expectedBranch + "\n"
-	capture := &capturedCmd{}
-	cli := NewAntigravityCLI(entry, src, worktree)
-	cli.cmdFactory = stubAntigravityCommandFactoryWithFileWrite(t, worktree, "work.txt", "content", stubOut, 0, capture)
+	runner := &recordingAntigravitySandboxRunner{
+		onRun: func(req sandbox.Request) (sandbox.Result, int, error) {
+			if err := os.WriteFile(filepath.Join(req.Worktree, "work.txt"), []byte("content"), 0o644); err != nil {
+				return sandbox.Result{}, 1, err
+			}
+			return sandbox.Result{Stdout: stubOut}, 0, nil
+		},
+	}
+	cli := NewAntigravityCLI(entry, src, worktree).WithSandboxRunner(runner)
 
 	task := supervisor.Task{ID: "133", Repo: "agent-builder", Spec: "docs/tasks/backlog/133-antigravity-executor-harness.md"}
 
@@ -134,78 +145,52 @@ func TestAntigravitySubscriptionModeRunsHeadless(t *testing.T) {
 		t.Fatalf("result.Branch = %q, want %q", result.Branch, expectedBranch)
 	}
 
-	// TC-133-02: assert the subprocess was invoked with the correct argv and env.
-	cmd := capture.get()
-	if cmd == nil {
-		t.Fatal("subprocess command was not captured")
+	// TC-133-02: assert the sandbox request targeted the worktree and invoked agy with the expected flags.
+	if len(runner.requests) != 1 {
+		t.Fatalf("sandbox runner call count = %d, want 1", len(runner.requests))
 	}
+	req := runner.requests[0]
+	if req.Worktree != worktree {
+		t.Fatalf("req.Worktree = %q, want %q (the worktree path)", req.Worktree, worktree)
+	}
+	if len(req.Command) != 2 || req.Command[0] != "-c" {
+		t.Fatalf("req.Command = %v, want [-c <script>]", req.Command)
+	}
+	payload := req.Command[1]
+	if !strings.Contains(payload, "exec agy ") {
+		t.Fatalf("sandbox payload = %q, want exec agy ...", payload)
+	}
+	if !strings.Contains(payload, "--print ") {
+		t.Fatalf("--print flag not found in payload: %q", payload)
+	}
+	if !strings.Contains(payload, "Task ID: 133") {
+		t.Fatalf("--print value does not contain task ID section: %q", payload)
+	}
+	if !strings.Contains(payload, "Worktree:") {
+		t.Fatalf("--print value does not contain worktree section: %q", payload)
+	}
+	if !strings.Contains(payload, "--model "+sandbox.ShellQuote(modelID)) {
+		t.Fatalf("--model %s not found in payload: %q", modelID, payload)
+	}
+	if !strings.Contains(payload, "--add-dir "+sandbox.ShellQuote(worktree)) {
+		t.Fatalf("--add-dir %s not found in payload: %q", worktree, payload)
+	}
+	if !strings.Contains(payload, "--dangerously-skip-permissions") {
+		t.Fatalf("--dangerously-skip-permissions flag not found in sandboxed payload: %q", payload)
+	}
+}
 
-	// Assert cmd.Dir is the worktree.
-	if cmd.Dir != worktree {
-		t.Fatalf("cmd.Dir = %q, want %q (the worktree path)", cmd.Dir, worktree)
-	}
+type recordingAntigravitySandboxRunner struct {
+	requests []sandbox.Request
+	onRun    func(sandbox.Request) (sandbox.Result, int, error)
+}
 
-	// TC-133-02: Hard assert the real agy command name and args.
-	cmdName, cmdArgs := capture.getAgyCommand()
-	if cmdName != "agy" {
-		t.Fatalf("command name = %q, want %q", cmdName, "agy")
+func (r *recordingAntigravitySandboxRunner) Run(req sandbox.Request) (sandbox.Result, int, error) {
+	r.requests = append(r.requests, req)
+	if r.onRun != nil {
+		return r.onRun(req)
 	}
-
-	// Helper to find an arg and its following value (for --flag value pairs).
-	findArgAndValue := func(args []string, flag string) (bool, string) {
-		for i, arg := range args {
-			if arg == flag && i+1 < len(args) {
-				return true, args[i+1]
-			}
-		}
-		return false, ""
-	}
-
-	// Helper to check if arg is in the slice.
-	hasArg := func(args []string, arg string) bool {
-		for _, a := range args {
-			if a == arg {
-				return true
-			}
-		}
-		return false
-	}
-
-	// Assert --print flag is present with the prompt.
-	hasPrint, printVal := findArgAndValue(cmdArgs, "--print")
-	if !hasPrint {
-		t.Fatalf("--print flag not found in argv: %v", cmdArgs)
-	}
-	// The prompt should contain the task spec and task ID sections.
-	if !strings.Contains(printVal, "Task ID: 133") {
-		t.Fatalf("--print value does not contain task ID section: %q", printVal)
-	}
-	if !strings.Contains(printVal, "Worktree:") {
-		t.Fatalf("--print value does not contain worktree section: %q", printVal)
-	}
-
-	// Assert --model flag is present with the expected model.
-	hasModel, modelVal := findArgAndValue(cmdArgs, "--model")
-	if !hasModel {
-		t.Fatalf("--model flag not found in argv: %v", cmdArgs)
-	}
-	if modelVal != modelID {
-		t.Fatalf("--model value = %q, want %q", modelVal, modelID)
-	}
-
-	// Assert --add-dir flag is present with the worktree.
-	hasAddDir, addDirVal := findArgAndValue(cmdArgs, "--add-dir")
-	if !hasAddDir {
-		t.Fatalf("--add-dir flag not found in argv: %v", cmdArgs)
-	}
-	if addDirVal != worktree {
-		t.Fatalf("--add-dir value = %q, want %q", addDirVal, worktree)
-	}
-
-	// Assert --dangerously-skip-permissions flag is present.
-	if !hasArg(cmdArgs, "--dangerously-skip-permissions") {
-		t.Fatalf("--dangerously-skip-permissions flag not found in argv: %v", cmdArgs)
-	}
+	return sandbox.Result{}, 0, nil
 }
 
 // testAntigravitySecretSourceThatFailsIfCalled is a test double that fails if NamedProviderToken is called.

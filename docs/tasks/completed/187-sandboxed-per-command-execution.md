@@ -2,7 +2,7 @@
 
 **Project:** agent-builder
 **Created:** 2026-12-30
-**Status:** ready
+**Status:** completed
 **Model tier:** deep
 
 ## Goal
@@ -28,8 +28,8 @@ Separately, `Loop.RunOnce` (`internal/loop/loop.go:132-140`) wraps `ctx.Err()` i
 ## Readiness gate
 
 - [x] Test spec `docs/tasks/test-specs/187-sandboxed-per-command-execution-test-spec.md` exists
-- [ ] Task 185 merged
-- [ ] Task 186 merged
+- [x] Task 185 merged
+- [x] Task 186 merged
 
 ## Implementation outline
 
@@ -49,11 +49,11 @@ Separately, `Loop.RunOnce` (`internal/loop/loop.go:132-140`) wraps `ctx.Err()` i
 
 ## Acceptance criteria
 
-- [ ] [REQ-187-01] TC-187-01/02: `runtime.Run` sends actual executor commands through `sandbox.Runner` with policy `Tier` and `VaultWiring`; unsandboxed calls scrub host env and block skip-permission flags.
-- [ ] [REQ-187-02] TC-187-03: `runtime.Run` executes gate verification commands through fresh `sandbox.Runner` calls with `F-003` intact.
-- [ ] [REQ-187-03] TC-187-04/05: `ollamatoolset` blocks symlink-ancestor `MkdirAll` and dangerous tool flags, threads `ctx`, and never commits `.agent-branch`.
-- [ ] [REQ-187-04] TC-187-06: Cancel/timeout stops `RetryingLoop` after 1 attempt with 0 escalations and 0 `needs-human` writes.
-- [ ] [REQ-187-05] TC-187-07: `-race` tests and `make check` pass.
+- [x] [REQ-187-01] TC-187-01/02: `runtime.Run` sends actual executor commands through `sandbox.Runner` with policy `Tier` and `VaultWiring`; unsandboxed calls scrub host env and block skip-permission flags.
+- [x] [REQ-187-02] TC-187-03: `runtime.Run` executes gate verification commands through fresh `sandbox.Runner` calls with `F-003` intact.
+- [x] [REQ-187-03] TC-187-04/05: `ollamatoolset` blocks symlink-ancestor `MkdirAll` and dangerous tool flags, threads `ctx`, and never commits `.agent-branch`.
+- [x] [REQ-187-04] TC-187-06: Cancel/timeout stops `RetryingLoop` after 1 attempt with 0 escalations and 0 `needs-human` writes.
+- [x] [REQ-187-05] TC-187-07: `-race` tests and `make check` pass.
 
 ## Verification plan
 

@@ -3,6 +3,7 @@
 package sandbox
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"time"
@@ -20,6 +21,129 @@ var (
 // Runner is the exec-sandbox run() adapter seam.
 type Runner interface {
 	Run(Request) (Result, int, error)
+}
+
+// ContextRunner is an optional extension implemented by Runner implementations
+// that observe caller context cancellation in addition to WallClockTimeout.
+type ContextRunner interface {
+	Runner
+	RunContext(context.Context, Request) (Result, int, error)
+}
+
+// WiringProvider is an optional extension implemented by runners bound to a
+// resolved RunWiring (such as runtime.Run's late-bound sandbox runner) so
+// callers and tests can inspect the active Vault credential-brokering wiring.
+type WiringProvider interface {
+	ActiveWiring() RunWiring
+}
+
+// RunContext invokes cr.RunContext when runner implements ContextRunner, or
+// falls back to runner.Run after verifying ctx has not already been cancelled.
+func RunContext(ctx context.Context, runner Runner, req Request) (Result, int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return Result{}, -1, err
+	}
+	if cr, ok := runner.(ContextRunner); ok {
+		return cr.RunContext(ctx, req)
+	}
+	return runner.Run(req)
+}
+
+// HostSecretEnvNames lists ambient host secret environment variables that must
+// never leak into sandboxed or unsandboxed workload commands.
+var HostSecretEnvNames = []string{
+	"AGENT_BUILDER_TELEGRAM_BOT_TOKEN",
+	"AGENT_BUILDER_TELEGRAM_ORCH_PRIV",
+	"AGENT_BUILDER_TELEGRAM_ORCH_ED_PRIV",
+	"AGENT_BUILDER_GIT_TOKEN",
+	"AGENT_BUILDER_GITHUB_TOKEN",
+	"AGENT_BUILDER_WORKER_SIGNING_KEY",
+	"GITHUB_TOKEN",
+	"GH_TOKEN",
+	"GIT_TOKEN",
+	"VAULT_MASTER_KEY",
+	"VAULT_MASTER_KEY_FILE",
+}
+
+// ShellQuote returns a POSIX /bin/sh-safe token for s. Tokens consisting solely
+// of safe ASCII characters are returned verbatim for readable payloads; all
+// other tokens (including empty strings) are single-quoted with embedded single
+// quotes escaped as '\''.
+func ShellQuote(s string) string {
+	if s == "" {
+		return "''"
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		safe := (c >= 'a' && c <= 'z') ||
+			(c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') ||
+			c == '_' || c == '.' || c == '/' || c == ':' || c == '@' || c == '+' || c == '-'
+		if !safe {
+			return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+		}
+	}
+	return s
+}
+
+// ShellExecCommand formats an argv vector (plus optional environment variable
+// unsets and key=value assignments) as a two-element ["-c", script] command
+// compatible with both podman.Runner (ENTRYPOINT ["/bin/sh"]) and
+// execsandbox.Runner (/usr/bin/sh /payload.sh).
+func ShellExecCommand(envPairs [][2]string, unsetKeys []string, prog string, args ...string) []string {
+	var b strings.Builder
+	var validUnsets []string
+	for _, k := range unsetKeys {
+		if isValidEnvIdent(k) {
+			validUnsets = append(validUnsets, k)
+		}
+	}
+	if len(validUnsets) > 0 {
+		b.WriteString("unset")
+		for _, k := range validUnsets {
+			b.WriteByte(' ')
+			b.WriteString(k)
+		}
+		b.WriteString("; ")
+	}
+	for _, kv := range envPairs {
+		if isValidEnvIdent(kv[0]) {
+			b.WriteString(kv[0])
+			b.WriteByte('=')
+			b.WriteString(ShellQuote(kv[1]))
+			b.WriteByte(' ')
+		}
+	}
+	b.WriteString("exec ")
+	b.WriteString(ShellQuote(prog))
+	for _, arg := range args {
+		b.WriteByte(' ')
+		b.WriteString(ShellQuote(arg))
+	}
+	return []string{"-c", b.String()}
+}
+
+func isValidEnvIdent(s string) bool {
+	if s == "" || !isEnvKeyStart(s[0]) {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		if !isEnvKeyChar(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isEnvKeyStart(c byte) bool {
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'
+}
+
+func isEnvKeyChar(c byte) bool {
+	return isEnvKeyStart(c) || (c >= '0' && c <= '9')
 }
 
 // Request is the complete input to one contained command run.

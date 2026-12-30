@@ -102,6 +102,18 @@ func findRepoLauncher(rel string) string {
 
 // Run executes req.Command through the execution-box launcher.
 func (r *Runner) Run(req sandbox.Request) (sandbox.Result, int, error) {
+	return r.RunContext(context.Background(), req)
+}
+
+// RunContext executes req.Command through the execution-box launcher while
+// observing parentCtx cancellation in addition to req.Limits.WallClockTimeout.
+func (r *Runner) RunContext(parentCtx context.Context, req sandbox.Request) (sandbox.Result, int, error) {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	if err := parentCtx.Err(); err != nil {
+		return sandbox.Result{}, -1, err
+	}
 	if err := sandbox.ValidateRequest(req); err != nil {
 		return sandbox.Result{}, 0, err
 	}
@@ -145,10 +157,10 @@ func (r *Runner) Run(req sandbox.Request) (sandbox.Result, int, error) {
 	args = append(args, "--")
 	args = append(args, req.Command...)
 
-	ctx := context.Background()
+	ctx := parentCtx
 	cancel := func() {}
 	if req.Limits.WallClockTimeout > 0 {
-		ctx, cancel = context.WithTimeout(ctx, req.Limits.WallClockTimeout)
+		ctx, cancel = context.WithTimeout(parentCtx, req.Limits.WallClockTimeout)
 	}
 	defer cancel()
 

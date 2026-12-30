@@ -109,13 +109,18 @@ func TestPolicyGateFakeBinaryE2E(t *testing.T) {
 			t.Fatalf("allow+tier stdout = %q, want completed run (box started)", stdout)
 		}
 		recorded := readFile(t, boxLog)
-		// The box.Create probe is the single block invocation; it must carry the
-		// policy-selected tier.
-		if got := strings.Count(recorded, "REQUEST"); got != 1 {
-			t.Fatalf("block invoked %d times, want exactly 1 (the create probe); log=%q", got, recorded)
+		// Every sandbox invocation (create probe, executor, and each gate step)
+		// must execute through exec-sandbox carrying the policy-selected tier.
+		if got := strings.Count(recorded, "REQUEST "); got < 3 {
+			t.Fatalf("block invoked %d times, want >= 3 (probe + executor + gate steps); log=%q", got, recorded)
 		}
-		if !strings.Contains(recorded, `"tier":"gvisor"`) {
-			t.Fatalf("block request = %q, want tier gvisor set by tier_select obligation", recorded)
+		for _, line := range strings.Split(strings.TrimSpace(recorded), "\n") {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			if !strings.Contains(line, `"tier":"gvisor"`) {
+				t.Fatalf("block request line = %q, want tier gvisor set by tier_select obligation on every request", line)
+			}
 		}
 		assertPolicyArgsLogged(t, argsLog, socket)
 	})
@@ -509,12 +514,23 @@ func handle(conn net.Conn, decideResp string) {
 const fakeBlockSource = `package main
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"io"
 	"os"
+	"os/exec"
 )
 
+type incomingRunReq struct {
+	Run struct {
+		Payload string ` + "`json:\"payload\"`" + `
+		Workdir string ` + "`json:\"workdir\"`" + `
+		Tier    string ` + "`json:\"tier\"`" + `
+	} ` + "`json:\"run\"`" + `
+}
+
 func main() {
-	// Only the "run" subcommand is exercised by the create probe.
 	data, _ := io.ReadAll(os.Stdin)
 	f, err := os.OpenFile("__BOX_LOG__", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err == nil {
@@ -523,7 +539,44 @@ func main() {
 		_, _ = f.Write([]byte("\n"))
 		_ = f.Close()
 	}
-	// Return a successful block result so box.Create's probe (exit 0) passes.
-	os.Stdout.Write([]byte("{\"exit_code\":0,\"stdout\":\"\",\"stderr\":\"\",\"sandbox_status\":{\"sandbox_id\":\"fake\",\"tier\":\"bubblewrap\",\"status\":\"clean\",\"duration_ms\":1}}"))
+
+	var req incomingRunReq
+	_ = json.Unmarshal(data, &req)
+	tier := req.Run.Tier
+	if tier == "" {
+		tier = "bubblewrap"
+	}
+
+	var stdout, stderr bytes.Buffer
+	exitCode := 0
+	if req.Run.Payload != "" {
+		cmd := exec.Command("/bin/sh", "-c", req.Run.Payload)
+		if req.Run.Workdir != "" {
+			cmd.Dir = req.Run.Workdir
+		}
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			var exitErr *exec.ExitError
+			if errors.As(err, &exitErr) {
+				exitCode = exitErr.ExitCode()
+			} else {
+				exitCode = 1
+			}
+		}
+	}
+
+	resp := map[string]any{
+		"exit_code": exitCode,
+		"stdout":    stdout.String(),
+		"stderr":    stderr.String(),
+		"sandbox_status": map[string]any{
+			"sandbox_id":  "fake",
+			"tier":        tier,
+			"status":      "clean",
+			"duration_ms": 1,
+		},
+	}
+	_ = json.NewEncoder(os.Stdout).Encode(resp)
 }
 `

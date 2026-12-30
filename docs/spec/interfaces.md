@@ -210,6 +210,8 @@ type ContextStep interface {
 }
 
 func New(steps ...Step) (*Gate, error)
+func (g *Gate) SetSandboxRunner(runner sandbox.Runner)
+func (g *Gate) WithSandboxRunner(runner sandbox.Runner) *Gate
 func (g *Gate) Verify(repoPath string) Verdict
 func (g *Gate) VerifyContext(ctx context.Context, repoPath string) Verdict
 func (g *Gate) Blocks() bool
@@ -218,7 +220,7 @@ func (g *Gate) Blocks() bool
 - **Implementors:** `gate.CodeScannerStep`, `gate.DepScanStep`, `gate.GoFmtStep`, `gate.GoBuildStep`, `gate.GoVetStep`, `gate.GoTestStep`, `gate.GolangciLintStep` (all implementing both `Step` and `ContextStep`), and recipe-specific checks.
 - **Consumers:** `gate.Gate`, `internal/runtime`, and `internal/cli`.
 - **Stability:** governed by ADR 002 and ADR 067, and updated with any task that changes gate behavior.
-- **Required behavior:** `gate.New` rejects empty step lists (`ErrNoSteps`), nil steps, blank names, and duplicate names. Production gates order `CodeScannerStep` and `DepScanStep` ahead of `GoFmtStep`, `GoBuildStep`, `GoVetStep`, `GoTestStep`, and `GolangciLintStep`. Each command-backed Step scrubs `cmd.Env` to a minimal toolchain whitelist, bounds captured output to `MaxStepOutputBytes` with a truncation marker, runs in its own process group (`Setpgid: true`), and terminates the entire process group on `VerifyContext` cancellation. Blank `repoPath` fails closed (`Verdict{OK: false}`) without running in the host CWD.
+- **Required behavior:** `gate.New` rejects empty step lists (`ErrNoSteps`), nil steps, blank names, and duplicate names. Production gates order `CodeScannerStep` and `DepScanStep` ahead of `GoFmtStep`, `GoBuildStep`, `GoVetStep`, `GoTestStep`, and `GolangciLintStep`. When `SetSandboxRunner` / `WithSandboxRunner` attaches a non-nil `sandbox.Runner` (as `runtime.Run` does), each command-backed Step dispatches in a fresh isolated `sandbox.RunContext` invocation targeting `repoPath` with ambient host secrets unset; when no sandbox runner is attached (for example `agent-builder verify`), each command-backed Step scrubs `cmd.Env` to a minimal toolchain whitelist, runs in its own process group (`Setpgid: true`), and terminates the entire process group on `VerifyContext` cancellation. Captured output is always bounded to `MaxStepOutputBytes` with a truncation marker, and blank `repoPath` fails closed (`Verdict{OK: false}`) without running in the host CWD.
 
 ### Interface: supervisor gate seam
 
@@ -243,8 +245,8 @@ type Executor interface {
 
 - **Implementors:** `*executor.ClaudeCLI`, `*executor.CodexCLI`, `*executor.GeminiCLI`, `*executor.AntigravityCLI`, `*executor.OllamaNative`, and test fakes.
 - **Consumers:** `loop.Loop` and retry/escalation policy code.
-- **Stability:** governed by `docs/tasks/test-specs/022-claude-cli-executor-test-spec.md` and updated with any task that changes executor inputs, branch output, or auth handling.
-- **Required behavior:** `Run` attempts exactly one task in the configured worktree and returns the produced branch in `Result.Branch`. `Result.OK` is true only when the subprocess exits successfully and reports a non-blank branch. Executor errors fail the attempt before Gate verification; callers decide retry/escalation. The `ctx` parameter (task 155) is the supervisor-threaded per-goal cancel context: every implementor forwards it into its subprocess/HTTP call (`exec.CommandContext` / the injected `Chatter`) so a caller-cancelled context aborts the in-flight executor. No implementor builds its own `context.Background()` on this path.
+- **Stability:** governed by ADR 067 and `docs/tasks/test-specs/022-claude-cli-executor-test-spec.md`, and updated with any task that changes executor inputs, branch output, containment, or auth handling.
+- **Required behavior:** `Run` attempts exactly one task in the configured worktree and returns the produced branch in `Result.Branch`. `Result.OK` is true only when the command or agentic loop exits successfully and reports a non-blank branch. Executor errors fail the attempt before Gate verification; callers decide retry/escalation unless `ctx.Err() != nil` (in which case `Loop.RunOnce` and `RetryingLoop.RunOnce` immediately return `ctx.Err()` without retrying, escalating, or writing `needs-human`). Every CLI executor accepts a `sandbox.Runner` via `SetSandboxRunner` / `WithSandboxRunner` and dispatches its CLI command through `sandbox.RunContext` when assembled by `runtime.Run`, scrubbing ambient host secrets (`AGENT_BUILDER_TELEGRAM_BOT_TOKEN`, `GITHUB_TOKEN`, etc.) and omitting `--model` when `ModelID` is blank.
 
 ### Concrete executor: `executor.ClaudeCLI`
 
@@ -268,41 +270,62 @@ type ClaudeCLIConfig struct {
 	Worktree         string
 	AuthToken        string
 	OAuthToken       string
+	Model            string
 	BaseURL          string // translation-proxy URL for local entries; empty for cloud entries
 	IngestionPolicy  ClaudeIngestionPolicy
 	IngestionHarness *executorharness.Harness
+	Runner           sandbox.Runner
 }
 
 func ParseClaudeIngestionPolicy(raw string) (ClaudeIngestionPolicy, error)
 func NewClaudeCLI(config ClaudeCLIConfig) *ClaudeCLI
 func NewClaudeCLIFromEnv(worktree string) *ClaudeCLI
 func NewClaudeCLIFromEntry(entry registry.RegistryEntry, secretSource secrets.SecretSource, worktree string) *ClaudeCLI
+func (e *ClaudeCLI) SetSandboxRunner(runner sandbox.Runner)
+func (e *ClaudeCLI) WithSandboxRunner(runner sandbox.Runner) *ClaudeCLI
 func (e *ClaudeCLI) IngestionPolicy() ClaudeIngestionPolicy
 func (e *ClaudeCLI) Run(ctx context.Context, task supervisor.Task) (supervisor.Result, error)
 func (e *ClaudeCLI) HandleWebContent(ctx context.Context, event executorharness.WebContentEvent, continuation executorharness.ContentContinuation) executorharness.ContentResult
 func (e *ClaudeCLI) HandleToolCall(ctx context.Context, event executorharness.ToolCallEvent, toolExecutor executorharness.ToolExecutor) executorharness.ToolCallResult
 ```
 
-- **Outbound call:** `claude -p <prompt>` with `cmd.Dir` set to `ClaudeCLIConfig.Worktree`.
-- **Branch contract:** the prompt names an executor-owned temp file where the CLI must write the produced branch. The executor trims that file and copies it into `supervisor.Result.Branch`.
+- **Outbound call:** `claude -p <prompt>` (plus `--model <model>` when `Model` is non-empty) inside `Runner` when configured, or with `cmd.Dir` set to `ClaudeCLIConfig.Worktree` and scrubbed host secrets when unsandboxed.
+- **Branch contract:** the prompt names an executor-owned temp file where the CLI must write the produced branch (created inside the bind-mounted worktree and cleaned up before `RunContext` returns when `Runner` is set, or in OS temp storage when unsandboxed). The executor trims that file and copies it into `supervisor.Result.Branch`.
 - **Web/tool policy:** `IngestionPolicy` defaults to `disabled`. `disabled` fails closed for Claude-facing web/tool events while preserving ordinary subprocess execution. `reviewed` requires `IngestionHarness` and routes web/tool events through it before any continuation or tool executor can run. Unknown policy values and reviewed-without-harness configurations fail before subprocess start.
-- **Auth contract (cloud mode):** when `BaseURL` is empty (cloud entry), the executor accepts either `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` (OAuth token preferred when both are set). Exactly one credential is injected into subprocess env; the other is stripped. Host `HOME`/XDG dirs are replaced with temp dirs. Both credential values are redacted from subprocess failure output. The executor fails before subprocess start when both are absent. **For the single-shot `Completer` path (task 143, ADR 059):** when both env-var credentials are absent, the OAuth token is read from `${HOME}/.claude/.credentials.json` (the on-disk Claude CLI subscription login, before HOME is isolated); only `claudeAiOauth.accessToken` is read, never the refresh token. The disk credential is consulted only after both env vars are checked and found empty — explicit env tokens are never overridden by disk. Graceful absence: missing/malformed/empty disk file → empty token, no error (no regression when there is no on-disk login).
-- **Auth contract (local/translation-proxy mode):** when `BaseURL` is non-empty (local entry, `entry.SecretRef == ""`), `ANTHROPIC_BASE_URL` is set to `BaseURL` in the subprocess env. `ANTHROPIC_AUTH_TOKEN` is injected with the fixed placeholder value `executor.LocalProxyAuthPlaceholder` (value: `"local-proxy-no-auth"`, not the operator's real key) to satisfy the Claude Code CLI's auth check. `ANTHROPIC_AUTH_TOKEN` (not `ANTHROPIC_API_KEY`) is required because the current Claude Code CLI validates `ANTHROPIC_API_KEY` as a real Anthropic credential and rejects a placeholder with `Not logged in`, whereas `ANTHROPIC_AUTH_TOKEN` is the gateway bearer-token var passed straight through to `ANTHROPIC_BASE_URL`. Neither `ANTHROPIC_API_KEY` nor `CLAUDE_CODE_OAUTH_TOKEN` is injected for local entries. The translation proxy at `BaseURL` converts Anthropic API requests to the local inference server and ignores the token value. Missing cloud credentials in the host environment are not an error when all registry entries are local.
-- **`NewClaudeCLIFromEntry` contract:** constructs a `ClaudeCLI` from a `registry.RegistryEntry`. When `entry.SecretRef == ""` (local entry), sets `BaseURL = entry.Endpoint` and omits cloud auth. When `entry.SecretRef != ""` (cloud entry), resolves credentials via `secretSource.ProviderToken()`. Additive constructor — existing `NewClaudeCLI` and `NewClaudeCLIFromEnv` call sites are unchanged.
+- **Auth contract (cloud mode):** when `BaseURL` is empty (cloud entry), the executor accepts either `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` (OAuth token preferred when both are set). The single active provider credential is injected while Vault-brokered publication tokens and ambient host secrets (`sandbox.HostSecretEnvNames`) are scrubbed, and host `HOME`/XDG dirs are isolated to temp dirs. Both credential values are redacted from failure output. **For the single-shot `Completer` path (task 143, ADR 059):** when both env-var credentials are absent, the OAuth token is read from `${HOME}/.claude/.credentials.json` (only `claudeAiOauth.accessToken`, never the refresh token) as a fallback when both env vars are empty.
+- **Auth contract (local/translation-proxy mode):** when `BaseURL` is non-empty (local entry, `entry.SecretRef == ""`), `ANTHROPIC_BASE_URL` is set to `BaseURL` and `ANTHROPIC_AUTH_TOKEN` is set to `executor.LocalProxyAuthPlaceholder` (`"local-proxy-no-auth"`), omitting cloud credentials.
+- **`NewClaudeCLIFromEntry` contract:** constructs a `ClaudeCLI` from a `registry.RegistryEntry`. When `entry.SecretRef == ""` (local entry), sets `BaseURL = entry.Endpoint` and omits cloud auth. When `entry.SecretRef != ""` (cloud entry), resolves credentials via `secretSource.ProviderToken()`.
 
-### Concrete executor: `executor.CodexCLI`
+### Concrete executor: `executor.CodexCLI`, `executor.AntigravityCLI`, and `executor.ToolDispatcher`
 
 ```go
 const CodexAPIKeyEnv = "OPENAI_API_KEY"
 
+var ErrSandboxRunnerRequired = errors.New("executor: sandbox runner required for autonomous CLI execution")
+
 func NewCodexCLI(entry registry.RegistryEntry, secretSource secrets.SecretSource, worktree string) *CodexCLI
+func (c *CodexCLI) SetSandboxRunner(runner sandbox.Runner)
+func (c *CodexCLI) WithSandboxRunner(runner sandbox.Runner) *CodexCLI
+func (c *CodexCLI) AllowUnsandboxed() *CodexCLI
 func (c *CodexCLI) Run(ctx context.Context, task supervisor.Task) (supervisor.Result, error)
+
+func NewAntigravityCLI(entry registry.RegistryEntry, secretSource secrets.SecretSource, worktree string) *AntigravityCLI
+func (a *AntigravityCLI) SetSandboxRunner(runner sandbox.Runner)
+func (a *AntigravityCLI) WithSandboxRunner(runner sandbox.Runner) *AntigravityCLI
+func (a *AntigravityCLI) AllowUnsandboxed() *AntigravityCLI
+func (a *AntigravityCLI) Run(ctx context.Context, task supervisor.Task) (supervisor.Result, error)
+
+type ToolDispatcher interface {
+	Dispatch(ctx context.Context, toolName string, argsJSON string) (string, error)
+	ToolSchemas() []ollamaclient.Tool
+	ExtractBranch() (string, bool)
+}
 ```
 
-- **Outbound call:** `codex --model <model-id> --approval-policy never-require <prompt>` with `cmd.Dir` set to the configured worktree.
-- **Branch contract:** the prompt instructs the CLI to write `BRANCH: <branch-name>` as the last output line. The executor extracts the branch name by scanning stdout in reverse for the `BRANCH:` prefix.
-- **Auth contract:** the API key is resolved at dispatch time via `secretSource.NamedProviderToken(entry.SecretRef)`. The resolved key is injected as `OPENAI_API_KEY` into the subprocess env; `ErrSecretNotFound` fails the run before subprocess start. The key is redacted from subprocess failure output. It is never stored on the struct beyond the `Run` call.
-- **Supervisor isolation:** `internal/executor` imports `internal/supervisor` (for types); `internal/supervisor` never imports `internal/executor` (F-003 invariant, enforced by `make fitness-supervisor-isolation`).
+- **Sandboxed CLI contract (`CodexCLI` and `AntigravityCLI`):** when a `sandbox.Runner` is attached (as in `runtime.Run`), `CodexCLI` executes `codex [--model <model-id>] --approval-policy never-require <prompt>` and `AntigravityCLI` executes `agy --print <prompt> [--model <model-id>] --add-dir <worktree> --dangerously-skip-permissions` inside `sandbox.RunContext`. When `ModelID` is blank, `--model` is omitted. When `Runner` is nil and no explicit unsandboxed test seam is enabled, `Run` fails closed with `ErrSandboxRunnerRequired`; when the explicit unsandboxed test seam is used (`AllowUnsandboxed()`), `--approval-policy never-require` and `--dangerously-skip-permissions` are omitted and ambient host secrets (`AGENT_BUILDER_TELEGRAM_BOT_TOKEN`, `GITHUB_TOKEN`, etc.) are scrubbed from `cmd.Env`.
+- **Branch and auth contracts:** `CodexCLI` resolves `OPENAI_API_KEY` at dispatch time via `secretSource.NamedProviderToken(entry.SecretRef)` while scrubbing Vault-brokered publication tokens and ambient host secrets, and extracts `BRANCH: <branch-name>` from stdout. `AntigravityCLI` uses subscription keyring auth (`SecretRef == ""`), extracts `BRANCH:` (defaulting to `task/<id>`), and commits worktree changes onto the branch using a scrubbed git environment.
+- **`ToolDispatcher` and `ollamatoolset.ToolSet` contract (ADR 067, task 187):** `Dispatch` takes the caller `ctx context.Context`, canonicalizes `worktree` via `filepath.EvalSymlinks` in `NewToolSet`, checks every path component and resolves `EvalSymlinks` on the deepest existing ancestor before `os.MkdirAll` in `write_file`, rejects dangerous `run_command` subcommands and flags (`go run`, `go generate`, `go tool`, `go install`, `go test -exec`/`-toolexec`/`-overlay`, glued `-C`/`-c`, `--git-dir`, `--work-tree`, `--exec-path`, `--config-env`, `golangci-lint -c`/`--config`), routes allowed `run_command` invocations through the attached `sandbox.Runner` (`SetSandboxRunner`), rejects empty or whitespace-only branch names, and has `<worktree>/.agent-branch` removed by `OllamaNative` before `git add -A` so scratch files are never committed.
+- **Supervisor isolation:** `internal/executor` imports `internal/supervisor` (for types); `internal/supervisor` never imports `internal/executor` (`F-003` invariant, enforced by `make fitness-supervisor-isolation`).
 
 ### Concrete executor: `executor.GeminiCLI` (DEPRECATED)
 

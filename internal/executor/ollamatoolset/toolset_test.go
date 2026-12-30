@@ -1,6 +1,7 @@
 package ollamatoolset
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -18,7 +19,7 @@ func TestWriteFile(t *testing.T) {
 	}
 
 	argsJSON := `{"path":"subdir/hello.txt","content":"hello world"}`
-	result, err := ts.Dispatch("write_file", argsJSON)
+	result, err := ts.Dispatch(context.Background(), "write_file", argsJSON)
 	if err != nil {
 		t.Fatalf("write_file failed: %v", err)
 	}
@@ -56,7 +57,7 @@ func TestReadFile(t *testing.T) {
 	}
 
 	argsJSON := `{"path":"data.txt"}`
-	result, err := ts.Dispatch("read_file", argsJSON)
+	result, err := ts.Dispatch(context.Background(), "read_file", argsJSON)
 	if err != nil {
 		t.Fatalf("read_file failed: %v", err)
 	}
@@ -76,7 +77,7 @@ func TestReadFileMissing(t *testing.T) {
 	}
 
 	argsJSON := `{"path":"nonexistent.txt"}`
-	_, err = ts.Dispatch("read_file", argsJSON)
+	_, err = ts.Dispatch(context.Background(), "read_file", argsJSON)
 	if err == nil {
 		t.Fatal("read_file should return error for missing file")
 	}
@@ -104,7 +105,7 @@ func TestWriteFilePathEscape(t *testing.T) {
 	_ = os.Remove(escapeFile)
 
 	argsJSON := `{"path":"../../escape-target.txt","content":"bad"}`
-	_, err = ts.Dispatch("write_file", argsJSON)
+	_, err = ts.Dispatch(context.Background(), "write_file", argsJSON)
 	if err == nil {
 		t.Fatal("write_file should reject path escape")
 	}
@@ -136,7 +137,7 @@ func TestReadFileAbsolutePathEscape(t *testing.T) {
 	}
 
 	argsJSON := `{"path":"/etc/passwd"}`
-	_, err = ts.Dispatch("read_file", argsJSON)
+	_, err = ts.Dispatch(context.Background(), "read_file", argsJSON)
 	if err == nil {
 		t.Fatal("read_file should reject absolute path outside worktree")
 	}
@@ -167,7 +168,7 @@ func TestRunCommandAllowed(t *testing.T) {
 	runInWorktree(t, tmpDir, "git", "commit", "--allow-empty", "-m", "init")
 
 	argsJSON := `{"command":"git","args":["status"]}`
-	result, err := ts.Dispatch("run_command", argsJSON)
+	result, err := ts.Dispatch(context.Background(), "run_command", argsJSON)
 	if err != nil {
 		t.Fatalf("run_command failed: %v", err)
 	}
@@ -193,7 +194,7 @@ func TestRunCommandNotAllowed(t *testing.T) {
 
 	// Test with curl (not allowed)
 	argsJSON := `{"command":"curl","args":["http://example.com"]}`
-	_, err = ts.Dispatch("run_command", argsJSON)
+	_, err = ts.Dispatch(context.Background(), "run_command", argsJSON)
 	if err == nil {
 		t.Fatal("run_command should reject curl")
 	}
@@ -206,7 +207,7 @@ func TestRunCommandNotAllowed(t *testing.T) {
 
 	// Test with /bin/sh (not allowed)
 	argsJSON2 := `{"command":"/bin/sh","args":["-c","id"]}`
-	_, err = ts.Dispatch("run_command", argsJSON2)
+	_, err = ts.Dispatch(context.Background(), "run_command", argsJSON2)
 	if err == nil {
 		t.Fatal("run_command should reject /bin/sh")
 	}
@@ -256,7 +257,7 @@ func TestListDir(t *testing.T) {
 	}
 
 	argsJSON := `{"path":"src"}`
-	result, err := ts.Dispatch("list_dir", argsJSON)
+	result, err := ts.Dispatch(context.Background(), "list_dir", argsJSON)
 	if err != nil {
 		t.Fatalf("list_dir failed: %v", err)
 	}
@@ -279,7 +280,7 @@ func TestListDirPathEscape(t *testing.T) {
 	}
 
 	argsJSON := `{"path":"../etc"}`
-	_, err = ts.Dispatch("list_dir", argsJSON)
+	_, err = ts.Dispatch(context.Background(), "list_dir", argsJSON)
 	if err == nil {
 		t.Fatal("list_dir should reject path escape")
 	}
@@ -300,7 +301,7 @@ func TestFinishBranch(t *testing.T) {
 	}
 
 	argsJSON := `{"branch":"task/104-my-branch"}`
-	result, err := ts.Dispatch("finish_branch", argsJSON)
+	result, err := ts.Dispatch(context.Background(), "finish_branch", argsJSON)
 	if err != nil {
 		t.Fatalf("finish_branch failed: %v", err)
 	}
@@ -399,7 +400,7 @@ func TestWriteFileDanglingSymlink(t *testing.T) {
 
 	// Attempt to write through the symlink
 	argsJSON := `{"path":"dangerous_link","content":"bad content"}`
-	_, err = ts.Dispatch("write_file", argsJSON)
+	_, err = ts.Dispatch(context.Background(), "write_file", argsJSON)
 	if err == nil {
 		t.Fatal("write_file should reject symlink")
 	}
@@ -441,7 +442,7 @@ func TestWriteFileDanglingSymlinkViaGitCheckout(t *testing.T) {
 
 	// Try to access the symlink directly
 	argsJSON := `{"path":"tricky_link"}`
-	_, err = ts.Dispatch("read_file", argsJSON)
+	_, err = ts.Dispatch(context.Background(), "read_file", argsJSON)
 	if err == nil {
 		t.Fatal("read_file should reject symlink created by git")
 	}
@@ -478,7 +479,7 @@ func TestReadFileSymlink(t *testing.T) {
 
 	// Attempt to read through the symlink
 	argsJSON := `{"path":"link_to_external"}`
-	_, err = ts.Dispatch("read_file", argsJSON)
+	_, err = ts.Dispatch(context.Background(), "read_file", argsJSON)
 	if err == nil {
 		t.Fatal("read_file should reject symlink")
 	}
@@ -502,7 +503,7 @@ func TestRunCommandGitNegativeC(t *testing.T) {
 	// Try to use git -C to change to parent directory
 	parentDir := filepath.Dir(tmpDir)
 	argsJSON := `{"command":"git","args":["-C","` + parentDir + `","status"]}`
-	_, err = ts.Dispatch("run_command", argsJSON)
+	_, err = ts.Dispatch(context.Background(), "run_command", argsJSON)
 	if err == nil {
 		t.Fatal("run_command should reject -C argument")
 	}
@@ -525,7 +526,7 @@ func TestRunCommandGitNegativeC_Config(t *testing.T) {
 
 	// Try to use git -c to set a dangerous config
 	argsJSON := `{"command":"git","args":["-c","core.sshCommand=cat /etc/passwd","status"]}`
-	_, err = ts.Dispatch("run_command", argsJSON)
+	_, err = ts.Dispatch(context.Background(), "run_command", argsJSON)
 	if err == nil {
 		t.Fatal("run_command should reject -c argument")
 	}
@@ -546,7 +547,7 @@ func TestRunCommandGoNegativeC(t *testing.T) {
 	// Try to use go -C to change to parent directory
 	parentDir := filepath.Dir(tmpDir)
 	argsJSON := `{"command":"go","args":["-C","` + parentDir + `","version"]}`
-	_, err = ts.Dispatch("run_command", argsJSON)
+	_, err = ts.Dispatch(context.Background(), "run_command", argsJSON)
 	if err == nil {
 		t.Fatal("run_command should reject -C argument for go")
 	}
@@ -575,13 +576,17 @@ func TestRunCommandMinimalEnv(t *testing.T) {
 		}
 	}()
 
-	// Write a small Go program that prints environment variables
-	envprobeSrc := `package main
+	// Write a minimal Go module and test that prints environment variables.
+	if err := os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module envprobe\n\ngo 1.21\n"), 0644); err != nil {
+		t.Fatalf("failed to write go.mod: %v", err)
+	}
+	envprobeSrc := `package envprobe
 import (
 	"fmt"
 	"os"
+	"testing"
 )
-func main() {
+func TestProbeEnv(t *testing.T) {
 	// Print the sentinel secret (should be empty/absent)
 	fmt.Println("TEST_SENTINEL_SECRET=" + os.Getenv("TEST_SENTINEL_SECRET"))
 	// Print PATH (should be present, as it's in minimalEnv)
@@ -593,14 +598,14 @@ func main() {
 	}
 }
 `
-	envprobeFile := filepath.Join(tmpDir, "envprobe.go")
+	envprobeFile := filepath.Join(tmpDir, "envprobe_test.go")
 	if err := os.WriteFile(envprobeFile, []byte(envprobeSrc), 0644); err != nil {
-		t.Fatalf("failed to write envprobe.go: %v", err)
+		t.Fatalf("failed to write envprobe_test.go: %v", err)
 	}
 
-	// Run the Go program in the subprocess
-	argsJSON := `{"command":"go","args":["run","envprobe.go"]}`
-	result, err := ts.Dispatch("run_command", argsJSON)
+	// Run the Go test in the subprocess (go run is blocked as an arbitrary-exec vector in task 187).
+	argsJSON := `{"command":"go","args":["test","-v","."]}`
+	result, err := ts.Dispatch(context.Background(), "run_command", argsJSON)
 	if err != nil {
 		t.Fatalf("run_command failed: %v", err)
 	}

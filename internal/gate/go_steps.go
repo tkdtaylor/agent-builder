@@ -13,6 +13,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/tkdtaylor/agent-builder/internal/sandbox"
 )
 
 const (
@@ -365,6 +367,10 @@ func runCommandStepContext(ctx context.Context, repoPath, tool string, args ...s
 		}
 	}
 
+	if runner := gateSandboxRunnerFromContext(ctx); runner != nil {
+		return runSandboxedCommandStep(ctx, runner, repoPath, tool, args...)
+	}
+
 	toolPath, err := exec.LookPath(tool)
 	if err != nil {
 		return StepResult{
@@ -408,4 +414,45 @@ func runCommandStepContext(ctx context.Context, repoPath, tool string, args ...s
 	}
 
 	return result
+}
+
+func runSandboxedCommandStep(ctx context.Context, runner sandbox.Runner, repoPath, tool string, args ...string) StepResult {
+	res, exitCode, err := sandbox.RunContext(ctx, runner, sandbox.Request{
+		Command:  sandbox.ShellExecCommand(nil, sandbox.HostSecretEnvNames, tool, args...),
+		Worktree: repoPath,
+	})
+	output := newBoundedOutputBuffer(MaxStepOutputBytes)
+	if res.Stdout != "" {
+		_, _ = output.Write([]byte(res.Stdout))
+	}
+	if res.Stderr != "" {
+		if res.Stdout != "" && !strings.HasSuffix(res.Stdout, "\n") {
+			_, _ = output.Write([]byte("\n"))
+		}
+		_, _ = output.Write([]byte(res.Stderr))
+	}
+
+	stepOut := output.String()
+	if err != nil {
+		if stepOut == "" {
+			stepOut = err.Error()
+		}
+		return StepResult{
+			OK:     false,
+			Output: stepOut,
+		}
+	}
+	if exitCode != 0 {
+		if stepOut == "" {
+			stepOut = fmt.Sprintf("command %q exited with code %d", tool, exitCode)
+		}
+		return StepResult{
+			OK:     false,
+			Output: stepOut,
+		}
+	}
+	return StepResult{
+		OK:     true,
+		Output: stepOut,
+	}
 }
