@@ -236,6 +236,9 @@ func (o *Orchestrator) ResumeApproval(ctx context.Context, goalID, taskID string
 		if target == nil {
 			return fmt.Errorf("orchestrator: ResumeApproval: task %q not in plan for goal %q", taskID, goalID)
 		}
+		if err := o.configurePlanPolicy(plan); err != nil {
+			return fmt.Errorf("orchestrator: ResumeApproval: %w", err)
+		}
 		if _, derr := o.dispatchOne(ctx, plan, *target); derr != nil {
 			return fmt.Errorf("orchestrator: ResumeApproval: re-dispatch task %q: %w", taskID, derr)
 		}
@@ -298,6 +301,7 @@ func (o *Orchestrator) finalizeAfterApproval(ctx context.Context, goalID string)
 	o.runStoreMu.Unlock()
 
 	if final == runstore.StatusCompleted || final == runstore.StatusFailed {
+		o.releasePlanPolicy(goalID)
 		_ = o.reporter.Report(ctx, fmt.Sprintf("Goal %q resolved after approval: %s", goalID, final))
 	}
 }
@@ -378,7 +382,13 @@ func (o *Orchestrator) ResumeFromRecord(ctx context.Context, rec runstore.Record
 	// (idempotent) and report the plan as done without dispatching anything.
 	if len(remaining) == 0 {
 		o.finalizeGoalStatus(plan)
+		o.releasePlanPolicy(plan.GoalID)
 		return PlanResult{Goal: plan.Goal}, nil
+	}
+
+	if err := o.configurePlanPolicy(plan); err != nil {
+		o.registry.SetState(plan.GoalID, StateFailed)
+		return PlanResult{}, err
 	}
 
 	return o.dispatchSubGoals(ctx, plan, remaining)

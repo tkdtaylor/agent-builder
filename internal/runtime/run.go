@@ -159,8 +159,14 @@ type Config struct {
 
 	// Router quota state persistence (ADR 043, task 162). Empty => disabled: the
 	// router's Usage/Availability state stays in-memory only, exactly as before
-	// this task (additive, opt-in — never a default-on behavior change).
+	// this task (additive, opt-in, never a default-on behavior change).
 	RouterStatePath string
+
+	// AuditSink is an optional pre-constructed audit.Sink injected by the
+	// orchestrate dispatch path (ADR 067, task 188). When non-nil, Run uses it
+	// directly instead of constructing a separate BlockSink from AuditRecordPath,
+	// so concurrent workers serialize onto the single shared fleet audit chain.
+	AuditSink audit.Sink
 }
 
 // seamConfigAdapter wraps Config to implement recipe.SeamConfig (ADR 044, task 077).
@@ -898,7 +904,9 @@ func Run(ctx context.Context, config Config, stdout io.Writer) error {
 	// Construction happens here (before the policy gate) so that an audit_emit
 	// obligation can emit a policy-decision event even when the gate denies (task 073).
 	var auditSink audit.Sink
-	if config.AuditRecordPath != "" {
+	if config.AuditSink != nil {
+		auditSink = config.AuditSink
+	} else if config.AuditRecordPath != "" {
 		sink, err := newAuditSink(config)
 		if err != nil {
 			return err
@@ -1012,8 +1020,8 @@ func Run(ctx context.Context, config Config, stdout io.Writer) error {
 	// usage against the router's in-memory state even on a failed/escalated
 	// attempt, and that usage must persist exactly the same as on a success —
 	// never silently dropped because the task ultimately failed.
-	if config.RouterStatePath != "" {
-		if saveErr := rtr.SaveState(config.RouterStatePath); saveErr != nil {
+	if config.RouterStatePath != "" && rtr != nil {
+		if saveErr := rtr.MergeAndSaveState(config.RouterStatePath); saveErr != nil {
 			if runErr != nil {
 				return fmt.Errorf("run: %w (additionally failed to persist router state to %s=%q: %v)", runErr, EnvRouterStatePath, config.RouterStatePath, saveErr)
 			}
@@ -1038,16 +1046,26 @@ func Run(ctx context.Context, config Config, stdout io.Writer) error {
 // are retained. The provider token continues to flow via the executor env path.
 func startVault(config Config) (*vault.Daemon, *secrets.VaultSecretSource, error) {
 	socketPath := config.VaultSocket
+	cleanupDir := ""
 	if socketPath == "" {
-		socketPath = filepath.Join(os.TempDir(), fmt.Sprintf("agent-builder-vault-%d.sock", os.Getpid()))
+		dir, err := os.MkdirTemp("", "ab-vault-*")
+		if err != nil {
+			return nil, nil, fmt.Errorf("run: create vault socket dir: %w", err)
+		}
+		cleanupDir = dir
+		socketPath = filepath.Join(dir, "vault.sock")
 	}
 
 	daemon := &vault.Daemon{
 		BinPath:    config.VaultBin,
 		SocketPath: socketPath,
 		StorePath:  config.VaultStorePath,
+		CleanupDir: cleanupDir,
 	}
 	if err := daemon.Start(context.Background()); err != nil {
+		if cleanupDir != "" {
+			_ = os.RemoveAll(cleanupDir)
+		}
 		return nil, nil, fmt.Errorf("run: start vault daemon: %w", err)
 	}
 
@@ -1140,16 +1158,26 @@ func decideGate(config Config, task supervisor.Task, egressHosts []string, wirin
 	}
 
 	socketPath := config.PolicySocket
+	cleanupDir := ""
 	if socketPath == "" {
-		socketPath = filepath.Join(os.TempDir(), fmt.Sprintf("agent-builder-policy-%d.sock", os.Getpid()))
+		dir, err := os.MkdirTemp("", "ab-policy-*")
+		if err != nil {
+			return gateOutcome{}, fmt.Errorf("run: create policy socket dir: %w", err)
+		}
+		cleanupDir = dir
+		socketPath = filepath.Join(dir, "policy.sock")
 	}
 
 	daemon := &policy.PolicyDaemon{
 		BinPath:    binPath,
 		SocketPath: socketPath,
 		Allow:      egressHosts,
+		CleanupDir: cleanupDir,
 	}
 	if err := daemon.Start(context.Background()); err != nil {
+		if cleanupDir != "" {
+			_ = os.RemoveAll(cleanupDir)
+		}
 		return gateOutcome{}, fmt.Errorf("run: start policy daemon: %w", err)
 	}
 	defer func() { _ = daemon.Stop() }()

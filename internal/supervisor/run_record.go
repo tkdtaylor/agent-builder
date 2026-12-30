@@ -107,6 +107,8 @@ func (w *RunRecordWriter) Finish(outcome RunOutcome, runErr error) error {
 
 // Close flushes the file descriptor owned by the writer.
 func (w *RunRecordWriter) Close() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	return w.output.Close()
 }
 

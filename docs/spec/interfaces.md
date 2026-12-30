@@ -497,8 +497,13 @@ func (r *Router) RecordDispatch(entryID string)
 func (r *Router) OnRateLimit(entryID string, retryAfterHeader string)
 
 // SaveState persists Usage + Availability for all entries to a plain-text (JSON)
-// file at path. Creates or overwrites the file.
+// file at path via an atomic 0600 temp-file + fsync + os.Rename write.
 func (r *Router) SaveState(path string) error
+
+// MergeAndSaveState serializes concurrent in-process writers on path, merges this
+// Router's accumulated dispatch deltas and exhaustion updates onto any on-disk state,
+// and writes the merged snapshot atomically (0600 temp-file + fsync + os.Rename).
+func (r *Router) MergeAndSaveState(path string) error
 
 // LoadState restores Usage + Availability from a plain-text (JSON) file at path.
 // A corrupted or malformed file returns a descriptive error (not a silent zero value).
@@ -512,18 +517,18 @@ var ErrUnknownHarness error
 ```
 
 - **Implementors:** `*router.Router`.
-- **Consumers:** runtime/dispatcher wiring (task 095) resolves a recipe's routing spec to a concrete executor through this router. As of task 160, `runtime.resolveExecutor` **retains** the `*router.Router` it constructs (instead of discarding it after the initial `Select`) and returns it to `runtime.Run`, which builds a router-backed `agentloop.EscalationHook` (`runtime.newRouterEscalationHook`) that drives `OnGateFailure` + `Select` across the bounded retry loop — so a gate-failing attempt climbs the capability ladder on the live `run`/`orchestrate` path rather than blindly retrying the same executor.
-- **Stability:** governed by ADR 043; updated with any task that changes selection, escalation, or the two-axis fallback model.
+- **Consumers:** runtime/dispatcher wiring (task 095) resolves a recipe's routing spec to a concrete executor through this router. As of task 160, `runtime.resolveExecutor` **retains** the `*router.Router` it constructs (instead of discarding it after the initial `Select`) and returns it to `runtime.Run`, which builds a router-backed `agentloop.EscalationHook` (`runtime.newRouterEscalationHook`) that drives `OnGateFailure` + `Select` across the bounded retry loop - so a gate-failing attempt climbs the capability ladder on the live `run`/`orchestrate` path rather than blindly retrying the same executor.
+- **Stability:** governed by ADR 043 and ADR 067; updated with any task that changes selection, escalation, or the two-axis fallback model.
 - **Required behavior:**
   - **Eligibility (hard filters):** an entry is eligible for a dispatch when `CapabilityTier >= spec.MinCapability` AND `Availability.Status == AvailStatusAvailable` AND it has not been escalated past via `OnGateFailure` in the current dispatch. `Sensitivity` is never a hard filter.
   - **Auto-recovery:** at the start of each `Select`, entries with `Availability.Status == AvailStatusExhausted` and `now > Availability.ResetAt` are automatically flipped to `AvailStatusAvailable` with `Usage` reset to `0`. No manual intervention is required.
-  - **Selection:** `Select` returns the cheapest eligible entry (lowest `CostWeight`). Ties break by the soft sensitivity weight (a `SensitivitySensitive` hint sorts a local entry — `SecretRef == ""` and `IsUnlimited()` — before a non-local one), then by stable entry ID. The hint never excludes an otherwise-eligible entry. Returns `ErrNoEligibleExecutor` when no entry qualifies.
-  - **Gate-failure escalation (quality axis):** `OnGateFailure(entryID)` records the entry as tried-and-failed for the current dispatch, so the next `Select` returns the next-stronger eligible entry. Once every eligible entry has gate-failed, `Select` returns `ErrNoEligibleExecutor`. Does not touch the entry's availability. `ResetEscalation()` clears this set for a fresh dispatch (availability state is unaffected). This axis is wired into the live retry/escalation hook as of task 160 (`runtime.newRouterEscalationHook`): each failed non-terminal attempt calls `OnGateFailure(currentEntryID)` then re-`Select`s, and when `Select` returns `ErrNoEligibleExecutor` the hook returns the current executor unchanged (graceful degradation), never a hard error out of the retry loop. The escalation set is per-`Router`, and each dispatch (`resolveExecutor` call) gets a fresh `Router`, so state does not leak across independent task dispatches.
+  - **Selection:** `Select` returns the cheapest eligible entry (lowest `CostWeight`). Ties break by the soft sensitivity weight (a `SensitivitySensitive` hint sorts a local entry - `SecretRef == ""` and `IsUnlimited()` - before a non-local one), then by stable entry ID. The hint never excludes an otherwise-eligible entry. Returns `ErrNoEligibleExecutor` when no entry qualifies.
+  - **Gate-failure escalation (quality axis):** `OnGateFailure(entryID)` records the entry in a mutex-guarded escalation set as tried-and-failed for the current dispatch, so the next `Select` returns the next-stronger eligible entry. Once every eligible entry has gate-failed, `Select` returns `ErrNoEligibleExecutor`. Does not touch the entry's availability. `ResetEscalation()` clears this set for a fresh dispatch (availability state is unaffected). This axis is wired into the live retry/escalation hook (`runtime.newRouterEscalationHook`): each failed non-terminal attempt calls `OnGateFailure(currentEntryID)` then re-`Select`s, and when `Select` returns `ErrNoEligibleExecutor` the hook returns the current executor unchanged (graceful degradation), never a hard error out of the retry loop. The escalation set is per-`Router`, and each dispatch (`resolveExecutor` call) gets a fresh `Router`, so state does not leak across independent task dispatches.
   - **Quota-exhaustion fallback (availability axis):** `OnQuotaExhausted(entryID, resetAt)` marks the entry `AvailStatusExhausted` with the supplied `ResetAt`, removing it from the eligible set so the next `Select` routes sideways to the next cheapest still-available eligible entry at sufficient capability. It does NOT climb the quality ladder. The two axes are independent.
   - **Proactive budget check:** `RecordDispatch(entryID)` increments the entry's `Usage`. When `Usage >= Budget.Limit`, the entry is proactively marked `AvailStatusExhausted` with `ResetAt = now + Budget.Window`, preventing a wasted dispatch that would only earn a 429. The entry auto-recovers when the clock passes `ResetAt`.
   - **Reactive rate-limit handling:** `OnRateLimit(entryID, retryAfterHeader)` marks the entry `AvailStatusExhausted`. `ResetAt` is derived from the header value (plain integer seconds, e.g. `"60"`) when present and parseable; otherwise the configured cooldown is used.
-  - **Quota-free backstop:** `RecordDispatch`, `OnRateLimit`, and `OnQuotaExhausted` are all silent no-ops for an entry with `Budget.Limit == 0` (every local entry — `IsUnlimited()` true) and for an unknown entry ID. A local entry is never marked exhausted.
-  - **State persistence:** `SaveState(path)` writes current `Usage` and `Availability` for all entries as a plain-text (JSON) file. `LoadState(path)` restores that state; a corrupted or malformed file returns a descriptive error, never a silent zero value.
+  - **Quota-free backstop:** `RecordDispatch`, `OnRateLimit`, and `OnQuotaExhausted` are all silent no-ops for an entry with `Budget.Limit == 0` (every local entry - `IsUnlimited()` true) and for an unknown entry ID. A local entry is never marked exhausted.
+  - **State persistence:** `SaveState(path)` writes current `Usage` and `Availability` for all entries atomically via a `0600` temp-file in the target directory + `fsync` + `os.Rename`. `MergeAndSaveState(path)` acquires a process-wide path-keyed mutex, reloads existing on-disk state (if present), applies only the dispatches and exhaustions recorded on `r`, and commits atomically so concurrent in-process workers never drop `Usage` increments or expose torn reads (task 188). `LoadState(path)` restores persisted state; a corrupted or malformed file returns a descriptive error, never a silent zero value.
   - **Clock seam:** `New` uses the real wall clock (`time.Now()`). `NewWithClock` takes an explicit `Clock` so tests can inject `FakeClock` and advance time programmatically without `time.Sleep`.
   - **`ResolveExecutor`:** selects an entry via `Select`, then constructs the concrete `supervisor.Executor` for the entry's harness. As a secondary constructor it resolves **only** the three cloud-CLI drivers (`HarnessClaudeCLI` → `executor.NewClaudeCLIFromEntry`, `HarnessCodexCLI` → `executor.NewCodexCLI`, `HarnessGeminiCLI` → `executor.NewGeminiCLI`); it returns the selected entry alongside the executor so the caller can feed the entry ID back into the fallback hooks. Returns `ErrNoEligibleExecutor` when selection fails, or `ErrUnknownHarness` for any other harness driver — including `HarnessOllamaNative` and `HarnessAntigravityCLI`, which are **not** reachable through `ResolveExecutor`. This is the executor-side boundary: the caller receives a `supervisor.Executor` seam, not a router. **Note:** the live executor-construction path used by both `run` and `orchestrate` is `runtime.buildExecutorForEntry`, which covers all five harness drivers (including `HarnessOllamaNative` and `HarnessAntigravityCLI` / `agy`); `ResolveExecutor` is the secondary constructor and does not.
 
@@ -738,6 +743,21 @@ type DispatchFunc func(ctx context.Context, sub SubGoal, base runtime.Config) er
 // Narrow policy decide seam (satisfied by *policy.PolicyClient and test fakes).
 type PolicyClient interface {
     Decide(req policy.DecideRequest) (policy.DecideResponse, error)
+}
+
+// Optional plan-scoping extension implemented by planScopedPolicy (ADR 055 seam 1,
+// ADR 067, tasks 122 and 188). Configured before spawn-plan and across Resume,
+// ResumeWithFold, ResumeApproval, and ResumeFromRecord.
+type PlanScoper interface {
+    ConfigureForPlan(plan Plan) error
+}
+
+// Optional GoalID-keyed policy routing and teardown extension implemented by
+// planScopedPolicy (ADR 067, task 188) so concurrent active plans evaluate against
+// isolated per-plan policy daemons without clobbering siblings.
+type PlanPolicy interface {
+    DecideForPlan(goalID string, req policy.DecideRequest) (policy.DecideResponse, error)
+    ReleasePlan(goalID string)
 }
 
 // Envelope-verified inbound approval (ADR 046 §4; task 098 SEC-001 carry-forward).
@@ -1311,6 +1331,13 @@ type Config struct {
 	// dispatch. Nil for the single-task `run` subcommand: the require_approval path
 	// is byte-for-byte unchanged (REQ-073-01 preserved).
 	OnRequireApproval func(task supervisor.Task, reason string)
+
+	// AuditSink (ADR 067, task 188): optional shared audit.Sink injected by
+	// orchestrate/daemon (wrapped in a non-sealing worker view) so concurrent
+	// workers and the orchestrator serialize onto one hash chain without premature
+	// sealing when the first worker exits. When nil, Run constructs a BlockSink
+	// from AuditRecordPath / AuditBin as before.
+	AuditSink audit.Sink
 }
 
 func ConfigFromEnv(getenv func(string) string) (Config, error)
@@ -1321,18 +1348,19 @@ func RunFromEnv(ctx context.Context, stdout io.Writer) error
 - **`ctx` (ADR 054 §5, task 116):** the leading `context.Context` is the per-worker
   cancel context. `Run` threads it into `Supervisor.Run(ctx)`, where the run-loop
   `select` has a `case <-ctx.Done():` arm beside the wall-clock `case <-timer.C:` arm
-  — cancelling `ctx` triggers the **same** `box.Kill`/`Teardown` path the timeout drives
+  - cancelling `ctx` triggers the **same** `box.Kill`/`Teardown` path the timeout drives
   (`Run` returns `supervisor.ErrRunCancelled`, with any kill error `errors.Join`'d on as
   a teardown leak). The single-task CLI path passes `context.Background()` (no cancel
   trigger; the timeout is the only kill). The orchestrate path passes the goal's derived
   cancel context, so a `cancel <goalID>` tears down that goal's in-flight workers.
 - **Goal-source seam (ADR 055 seam 2, task 119):** when `DispatchedTask` is non-nil,
   `Run` bypasses the recipe's file-based `GoalSourceFactory` and seeds a
-  `singleTaskSource` from `*DispatchedTask` — the dispatched sub-goal drives the worker.
+  `singleTaskSource` from `*DispatchedTask` - the dispatched sub-goal drives the worker.
   When `DispatchedTask` is nil (the `run` subcommand path), `Run` calls the recipe's
   `GoalSourceFactory` as before (tasksource file-discovery, unchanged). The orchestrate
   dispatch closure validates that `Task.ID` and `Task.Spec` are non-blank before setting
   this field; a blank ID or Spec is a hard error that prevents the worker from starting.
+- **Concurrent worker isolation (ADR 067, task 188):** when `AuditSink` is non-nil, `Run` reuses it directly rather than constructing an uncoordinated per-worker `BlockSink` over `AuditRecordPath`; `orchestrate`/`daemon` pass a `nonSealingSink` wrapper so worker `Supervisor.Run` calls do not seal the shared `0600` chain before orchestrator shutdown. When `VaultSocket` or `PolicySocket` is empty, `startVault` and `decideGate` allocate dedicated `os.MkdirTemp` socket directories (`ab-vault-*`, `ab-policy-*`) removed on daemon `Stop()` (never PID-named socket paths). When `RouterStatePath` is set and a router was constructed (`rtr != nil`), `Run` persists quota usage via `rtr.MergeAndSaveState(config.RouterStatePath)`; when an explicit `Config.Executor` is injected (`rtr == nil`), `Run` skips router state persistence cleanly without panicking.
 - **Consumers:** `internal/cli` uses `RunFromEnv` as the default implementation of `agent-builder run`.
 - **Collaborators:** `tasksource.Source` (run-subcommand path) / `singleTaskSource` (orchestrate path), `executor.ClaudeCLI`, production `gate.Gate`, `sandboxruntime.Runner`, supervisor dispatch seams, `loop.RetryingLoop`, and `publisher.GitHubCLI`.
 - **Required behavior:** required configuration is validated before task selection mutates status or the Executor can start. The runtime selects at most one task, gives that task to the supervisor, publishes only after Executor success plus Gate pass plus non-empty branch capture, and records pick/attempt/verify/publish/finish evidence through the supervisor RunRecord streams when configured.

@@ -27,13 +27,36 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tkdtaylor/agent-builder/internal/registry"
 )
+
+var (
+	statePathLocksMu sync.Mutex
+	statePathLocks   = make(map[string]*sync.Mutex)
+)
+
+// lockStatePath acquires and returns the process-wide mutex for a given quota
+// state file path so concurrent in-process workers serialize load and
+// delta-merge-save updates on that file.
+func lockStatePath(path string) *sync.Mutex {
+	key := filepath.Clean(path)
+	statePathLocksMu.Lock()
+	mu, ok := statePathLocks[key]
+	if !ok {
+		mu = &sync.Mutex{}
+		statePathLocks[key] = mu
+	}
+	statePathLocksMu.Unlock()
+	mu.Lock()
+	return mu
+}
 
 // ErrNoEligibleExecutor is returned by Select when no registry entry satisfies
 // the dispatch's capability requirement, availability filter, and the set of
@@ -46,7 +69,7 @@ var ErrNoEligibleExecutor = errors.New("router: no eligible executor")
 const DefaultCooldown = 5 * time.Minute
 
 // Sensitivity is the soft routing hint. It is a tie-breaking weight among
-// equal-cost eligible entries — never a hard filter (ADR 043). It mirrors
+// equal-cost eligible entries, never a hard filter (ADR 043). It mirrors
 // recipe.Sensitivity at the router boundary so the router does not import the
 // leaf recipe package.
 type Sensitivity int
@@ -70,23 +93,26 @@ type RoutingSpec struct {
 
 // Router selects registry entries per dispatch and drives escalation. It owns
 // the mutable availability state on the catalog's entries (in memory and,
-// optionally, on disk via SaveState/LoadState).
+// optionally, on disk via SaveState/LoadState/MergeAndSaveState).
 //
 // escalated holds the IDs the current dispatch has already tried and gate-failed.
 // Select skips them so the next call climbs to the next-stronger eligible entry.
 // ResetEscalation clears it at the start of a fresh dispatch.
 //
 // clock is the injected time source. Production code uses a real clock
-// (time.Now()); tests inject a FakeClock that advances programmatically — no
+// (time.Now()); tests inject a FakeClock that advances programmatically - no
 // time.Sleep needed in any test.
 //
 // cooldown is the fallback window used by OnRateLimit when no Retry-After
 // header is present.
 type Router struct {
-	catalog   *registry.Catalog
-	escalated map[string]bool
-	clock     Clock
-	cooldown  time.Duration
+	mu              sync.Mutex
+	catalog         *registry.Catalog
+	escalated       map[string]bool
+	dispatches      map[string]int
+	forcedExhausted map[string]registry.Availability
+	clock           Clock
+	cooldown        time.Duration
 }
 
 // New constructs a Router over the given catalog with a real wall clock and
@@ -97,14 +123,16 @@ func New(catalog *registry.Catalog) *Router {
 }
 
 // NewWithClock constructs a Router over the given catalog with an explicit
-// clock and cooldown. This is the test-friendly constructor — pass a FakeClock
+// clock and cooldown. This is the test-friendly constructor - pass a FakeClock
 // and a small cooldown so tests do not sleep.
 func NewWithClock(catalog *registry.Catalog, clock Clock, cooldown time.Duration) *Router {
 	return &Router{
-		catalog:   catalog,
-		escalated: make(map[string]bool),
-		clock:     clock,
-		cooldown:  cooldown,
+		catalog:         catalog,
+		escalated:       make(map[string]bool),
+		dispatches:      make(map[string]int),
+		forcedExhausted: make(map[string]registry.Availability),
+		clock:           clock,
+		cooldown:        cooldown,
 	}
 }
 
@@ -112,6 +140,7 @@ func NewWithClock(catalog *registry.Catalog, clock Clock, cooldown time.Duration
 // if so, flips it back to available and resets its Usage tally. Called at the
 // start of Select for every entry that is currently exhausted, so recovery is
 // automatic (no manual intervention) once the clock passes ResetAt.
+// Caller must hold r.mu.
 func (r *Router) tryAutoRecover(e registry.RegistryEntry) registry.RegistryEntry {
 	if e.Availability.Status != registry.AvailStatusExhausted {
 		return e
@@ -128,17 +157,20 @@ func (r *Router) tryAutoRecover(e registry.RegistryEntry) registry.RegistryEntry
 //
 // An entry is eligible when it (a) meets the capability floor
 // (CapabilityTier >= spec.MinCapability), (b) is currently available
-// (Availability.Status == AvailStatusAvailable) — with automatic recovery when
-// now > ResetAt — and (c) has not already been escalated past via OnGateFailure
+// (Availability.Status == AvailStatusAvailable), with automatic recovery when
+// now > ResetAt, and (c) has not already been escalated past via OnGateFailure
 // in this dispatch.
 //
 // Among eligible entries the cheapest CostWeight wins. Ties break by the soft
-// sensitivity hint (a sensitive hint prefers a local entry — one with no
+// sensitivity hint (a sensitive hint prefers a local entry, one with no
 // SecretRef and zero Budget), then by stable entry ID for determinism. The hint
 // never excludes an otherwise-eligible entry.
 //
 // Returns ErrNoEligibleExecutor when no entry qualifies.
 func (r *Router) Select(spec RoutingSpec) (registry.RegistryEntry, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	eligible := make([]registry.RegistryEntry, 0)
 	for _, e := range r.catalog.ListEntries() {
 		// Auto-recover exhausted entries whose ResetAt has passed.
@@ -169,7 +201,7 @@ func (r *Router) Select(spec RoutingSpec) (registry.RegistryEntry, error) {
 // Primary key: cheapest CostWeight. Tie-break 1 (soft sensitivity weight): when
 // the hint is sensitive, a local entry sorts before a non-local one. Tie-break 2:
 // stable entry ID for deterministic ordering. The sensitivity weight applies
-// ONLY when cost is tied — it never reorders across different costs and never
+// ONLY when cost is tied - it never reorders across different costs and never
 // excludes an entry.
 func less(a, b registry.RegistryEntry, hint Sensitivity) bool {
 	if a.CostWeight != b.CostWeight {
@@ -195,33 +227,40 @@ func isLocal(e registry.RegistryEntry) bool {
 // OnGateFailure records that the entry produced a gate-failing branch on this
 // dispatch. It is the QUALITY axis: the next Select skips this entry and returns
 // the next-stronger eligible entry (selection naturally climbs because the
-// failed entry — typically the cheapest — is removed from the eligible set).
+// failed entry, typically the cheapest, is removed from the eligible set).
 // Once every eligible entry has gate-failed, Select returns ErrNoEligibleExecutor.
 //
-// This does NOT touch the entry's availability — a gate failure is a quality
+// This does NOT touch the entry's availability - a gate failure is a quality
 // signal, not an exhaustion signal. The escalation set is cleared by
 // ResetEscalation at the start of a fresh dispatch.
 func (r *Router) OnGateFailure(entryID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.escalated[entryID] = true
 }
 
 // ResetEscalation clears the per-dispatch gate-failure set so a new dispatch
 // starts from the full eligible set again. Availability state (exhaustion) is
-// NOT cleared — that is a separate axis with its own lifecycle (auto-recovery
+// NOT cleared - that is a separate axis with its own lifecycle (auto-recovery
 // in Select when the clock passes ResetAt).
 func (r *Router) ResetEscalation() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.escalated = make(map[string]bool)
 }
 
 // OnQuotaExhausted marks the entry exhausted until resetAt. It is the
 // AVAILABILITY axis: the entry is filtered out of selection, so the next Select
 // routes SIDEWAYS to the next cheapest still-available eligible entry at
-// sufficient capability — it does NOT climb the quality ladder.
+// sufficient capability - it does NOT climb the quality ladder.
 //
-// An unlimited entry (Budget.Limit == 0 — every local entry) is NEVER marked
+// An unlimited entry (Budget.Limit == 0, every local entry) is NEVER marked
 // exhausted: it is the always-available quota-free backstop (ADR 043). The call
 // is silently ignored for such an entry, and for an unknown entry ID.
 func (r *Router) OnQuotaExhausted(entryID string, resetAt time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	entry, ok := r.catalog.LookupEntry(entryID)
 	if !ok {
 		return
@@ -230,10 +269,12 @@ func (r *Router) OnQuotaExhausted(entryID string, resetAt time.Time) {
 		// Local / unlimited entry: never exhausted.
 		return
 	}
-	entry.Availability = registry.Availability{
+	avail := registry.Availability{
 		Status:  registry.AvailStatusExhausted,
 		ResetAt: resetAt,
 	}
+	entry.Availability = avail
+	r.forcedExhausted[entryID] = avail
 	r.catalog.UpdateEntry(entry)
 }
 
@@ -242,10 +283,13 @@ func (r *Router) OnQuotaExhausted(entryID string, resetAt time.Time) {
 // with ResetAt = now + Budget.Window, so subsequent Select calls skip it.
 //
 // A local entry (Budget.Limit == 0) is never marked exhausted and its Usage is
-// never incremented — it is the always-available quota-free backstop (REQ-093-05).
+// never incremented - it is the always-available quota-free backstop (REQ-093-05).
 //
 // An unknown entry ID is a silent no-op.
 func (r *Router) RecordDispatch(entryID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	entry, ok := r.catalog.LookupEntry(entryID)
 	if !ok {
 		return
@@ -255,6 +299,7 @@ func (r *Router) RecordDispatch(entryID string) {
 		return
 	}
 	entry.Usage++
+	r.dispatches[entryID]++
 	if entry.Usage >= entry.Budget.Limit {
 		entry.Availability = registry.Availability{
 			Status:  registry.AvailStatusExhausted,
@@ -276,6 +321,9 @@ func (r *Router) RecordDispatch(entryID string) {
 // A local entry (Budget.Limit == 0) is never marked exhausted (REQ-093-05).
 // An unknown entry ID is a silent no-op.
 func (r *Router) OnRateLimit(entryID string, retryAfterHeader string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	entry, ok := r.catalog.LookupEntry(entryID)
 	if !ok {
 		return
@@ -293,18 +341,20 @@ func (r *Router) OnRateLimit(entryID string, retryAfterHeader string) {
 		}
 	}
 
-	entry.Availability = registry.Availability{
+	avail := registry.Availability{
 		Status:  registry.AvailStatusExhausted,
 		ResetAt: resetAt,
 	}
+	entry.Availability = avail
+	r.forcedExhausted[entryID] = avail
 	r.catalog.UpdateEntry(entry)
 }
 
 // quotaState is the on-disk JSON representation of per-entry quota state. Only
-// Usage and Availability are persisted — the static config fields (Harness,
+// Usage and Availability are persisted - the static config fields (Harness,
 // Budget, etc.) come from the registry on load.
 type quotaState struct {
-	// Entries maps entry ID → saved per-entry state.
+	// Entries maps entry ID -> saved per-entry state.
 	Entries map[string]entryState `json:"entries"`
 }
 
@@ -315,10 +365,9 @@ type entryState struct {
 	AvailStatus string    `json:"avail_status"`
 }
 
-// SaveState persists the current Usage and Availability for all entries to a
-// plain-text (JSON) file at path. The file is created or overwritten. Returns
-// a non-nil error when the write fails.
-func (r *Router) SaveState(path string) error {
+// snapshotQuotaState builds a quotaState from the router's current catalog.
+// Caller must hold r.mu.
+func (r *Router) snapshotQuotaState() quotaState {
 	state := quotaState{
 		Entries: make(map[string]entryState),
 	}
@@ -330,42 +379,196 @@ func (r *Router) SaveState(path string) error {
 			AvailStatus: string(e.Availability.Status),
 		}
 	}
+	return state
+}
+
+// writeQuotaStateAtomicUnlocked marshals state as indented JSON and atomically
+// writes it to path via temp-file + chmod 0600 + fsync + os.Rename so
+// concurrent readers never observe truncated or partially written JSON.
+func writeQuotaStateAtomicUnlocked(path string, state quotaState) error {
 	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return fmt.Errorf("router.SaveState: marshal: %w", err)
 	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".router-state-*.tmp")
+	if err != nil {
 		return fmt.Errorf("router.SaveState: write %q: %w", path, err)
 	}
+	tmpPath := tmp.Name()
+	cleanupTmp := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		cleanupTmp()
+		return fmt.Errorf("router.SaveState: chmod %q: %w", path, err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		cleanupTmp()
+		return fmt.Errorf("router.SaveState: write %q: %w", path, err)
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanupTmp()
+		return fmt.Errorf("router.SaveState: sync %q: %w", path, err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("router.SaveState: close %q: %w", path, err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("router.SaveState: rename %q: %w", path, err)
+	}
+	return nil
+}
+
+// readQuotaStateUnlocked reads and parses path without acquiring the path lock.
+func readQuotaStateUnlocked(path string) (quotaState, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return quotaState{}, fmt.Errorf("router.LoadState: read %q: %w", path, err)
+	}
+	var state quotaState
+	if jsonErr := json.Unmarshal(data, &state); jsonErr != nil {
+		return quotaState{}, fmt.Errorf("router.LoadState: parse %q: %w (state file may be corrupted)", path, jsonErr)
+	}
+	if state.Entries == nil {
+		return quotaState{}, fmt.Errorf("router.LoadState: %q has no 'entries' field (state file may be corrupted or empty)", path)
+	}
+	return state, nil
+}
+
+// SaveState persists the current Usage and Availability for all entries to a
+// plain-text (JSON) file at path atomically via temp-file + fsync + os.Rename.
+// Returns a non-nil error when the write fails.
+func (r *Router) SaveState(path string) error {
+	pathMu := lockStatePath(path)
+	defer pathMu.Unlock()
+
+	r.mu.Lock()
+	state := r.snapshotQuotaState()
+	r.mu.Unlock()
+
+	return writeQuotaStateAtomicUnlocked(path, state)
+}
+
+// MergeAndSaveState atomically merges the dispatch usage increments and
+// exhaustion transitions recorded on this Router since construction into path
+// under the process-wide path lock, writing via temp-file + fsync + os.Rename.
+// Concurrent workers that each construct their own Router over the same state
+// file therefore accumulate exact Usage counts without lost updates.
+func (r *Router) MergeAndSaveState(path string) error {
+	pathMu := lockStatePath(path)
+	defer pathMu.Unlock()
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	diskState, err := readQuotaStateUnlocked(path)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		state := r.snapshotQuotaState()
+		if werr := writeQuotaStateAtomicUnlocked(path, state); werr != nil {
+			return werr
+		}
+		r.dispatches = make(map[string]int)
+		r.forcedExhausted = make(map[string]registry.Availability)
+		return nil
+	}
+
+	merged := quotaState{
+		Entries: make(map[string]entryState, len(diskState.Entries)),
+	}
+	for id, es := range diskState.Entries {
+		merged.Entries[id] = es
+	}
+
+	now := r.clock.Now()
+	for _, e := range r.catalog.ListEntries() {
+		es, exists := merged.Entries[e.ID]
+		if !exists {
+			es = entryState{
+				Usage:       0,
+				AvailStatus: string(registry.AvailStatusAvailable),
+			}
+		} else {
+			avail := registry.AvailStatus(es.AvailStatus)
+			if avail != registry.AvailStatusAvailable && avail != registry.AvailStatusExhausted {
+				return fmt.Errorf("router.LoadState: %q: entry %q has unknown avail_status %q (state file may be corrupted)", path, e.ID, es.AvailStatus)
+			}
+		}
+
+		if es.AvailStatus == string(registry.AvailStatusExhausted) && now.After(es.ResetAt) {
+			es = entryState{
+				Usage:       0,
+				AvailStatus: string(registry.AvailStatusAvailable),
+			}
+		}
+
+		if !e.IsUnlimited() {
+			if delta := r.dispatches[e.ID]; delta > 0 {
+				es.Usage += delta
+				if es.Usage >= e.Budget.Limit {
+					if es.AvailStatus != string(registry.AvailStatusExhausted) {
+						es.ResetAt = now.Add(e.Budget.Window)
+					}
+					es.AvailStatus = string(registry.AvailStatusExhausted)
+					es.Exhausted = true
+				}
+			}
+			if forced, ok := r.forcedExhausted[e.ID]; ok {
+				es.AvailStatus = string(forced.Status)
+				es.Exhausted = forced.Status == registry.AvailStatusExhausted
+				if forced.ResetAt.After(es.ResetAt) {
+					es.ResetAt = forced.ResetAt
+				}
+			}
+		}
+
+		merged.Entries[e.ID] = es
+		e.Usage = es.Usage
+		e.Availability = registry.Availability{
+			Status:  registry.AvailStatus(es.AvailStatus),
+			ResetAt: es.ResetAt,
+		}
+		r.catalog.UpdateEntry(e)
+	}
+
+	if err := writeQuotaStateAtomicUnlocked(path, merged); err != nil {
+		return err
+	}
+	r.dispatches = make(map[string]int)
+	r.forcedExhausted = make(map[string]registry.Availability)
 	return nil
 }
 
 // LoadState restores Usage and Availability for all entries from the plain-text
 // (JSON) file at path. A corrupted or malformed file returns a descriptive error
-// — it is never silently treated as a zero-value reset (fail loud on state
+// - it is never silently treated as a zero-value reset (fail loud on state
 // corruption, per REQ-093-04).
 //
 // Entry IDs present in the file but not in the catalog are silently skipped.
 // Entry IDs in the catalog but not in the file retain their current in-memory
 // state.
 func (r *Router) LoadState(path string) error {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return fmt.Errorf("router.LoadState: read %q: %w", path, err)
-	}
+	pathMu := lockStatePath(path)
+	defer pathMu.Unlock()
 
-	var state quotaState
-	if jsonErr := json.Unmarshal(data, &state); jsonErr != nil {
-		return fmt.Errorf("router.LoadState: parse %q: %w (state file may be corrupted)", path, jsonErr)
-	}
-	if state.Entries == nil {
-		return fmt.Errorf("router.LoadState: %q has no 'entries' field (state file may be corrupted or empty)", path)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	state, err := readQuotaStateUnlocked(path)
+	if err != nil {
+		return err
 	}
 
 	for id, saved := range state.Entries {
 		entry, ok := r.catalog.LookupEntry(id)
 		if !ok {
-			// ID from state file not present in this catalog — skip it.
+			// ID from state file not present in this catalog - skip it.
 			continue
 		}
 		entry.Usage = saved.Usage
@@ -377,7 +580,7 @@ func (r *Router) LoadState(path string) error {
 				ResetAt: saved.ResetAt,
 			}
 		default:
-			// Unknown status value — treat as corrupted.
+			// Unknown status value - treat as corrupted.
 			return fmt.Errorf("router.LoadState: %q: entry %q has unknown avail_status %q (state file may be corrupted)", path, id, saved.AvailStatus)
 		}
 		r.catalog.UpdateEntry(entry)
