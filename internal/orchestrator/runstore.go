@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"time"
 
+	"github.com/tkdtaylor/agent-builder/internal/audit"
 	"github.com/tkdtaylor/agent-builder/internal/runstore"
 )
 
@@ -16,11 +18,17 @@ import (
 // without WithRunStore behaves byte-for-byte as before this task.
 
 // persistPlanRecord durably records an admitted plan as a StatusRunning Record
-// before dispatch, so a crash after admission can rehydrate and resume it. The
-// plan is marshaled to JSON so runstore never needs the orchestrator's plan type
-// (leaf discipline). Best-effort: a marshal or Save failure is reported, not
-// fatal, matching the audit/tamper side-effect convention. Nil runStore is a no-op.
+// before dispatch, so a crash after admission can rehydrate and resume it.
 func (o *Orchestrator) persistPlanRecord(ctx context.Context, plan Plan) {
+	o.persistPlanRecordWithStatus(ctx, plan, runstore.StatusRunning)
+}
+
+// persistPlanRecordWithStatus durably records an admitted plan with the supplied
+// Status (StatusRunning when dispatching, StatusAwaitingApproval when paused at
+// pauseForApproval). The plan is marshaled to JSON so runstore never needs the
+// orchestrator's plan type (leaf discipline). Best-effort: a marshal or Save
+// failure is reported, not fatal. Nil runStore is a no-op.
+func (o *Orchestrator) persistPlanRecordWithStatus(ctx context.Context, plan Plan, status runstore.Status) {
 	if o.runStore == nil {
 		return
 	}
@@ -42,11 +50,25 @@ func (o *Orchestrator) persistPlanRecord(ctx context.Context, plan Plan) {
 		GoalID:  plan.GoalID,
 		Goal:    plan.Goal,
 		Plan:    planJSON,
-		Status:  runstore.StatusRunning,
+		Status:  status,
 		Attempt: attempt,
 	}); err != nil {
 		_ = o.reporter.Report(ctx, fmt.Sprintf("run-journal: persist plan %q: %v", plan.GoalID, err))
 	}
+}
+
+func (o *Orchestrator) setRecordStatus(goalID string, status runstore.Status) {
+	if o.runStore == nil {
+		return
+	}
+	o.runStoreMu.Lock()
+	defer o.runStoreMu.Unlock()
+	rec, ok, err := o.runStore.Load(goalID)
+	if err != nil || !ok {
+		return
+	}
+	rec.Status = status
+	_ = o.runStore.Save(rec)
 }
 
 // recordAttempt records or updates the AttemptState for one sub-goal on the goal's
@@ -174,17 +196,33 @@ func (o *Orchestrator) planAwaitingApproval(goalID string) bool {
 	return rec.Status == runstore.StatusAwaitingApproval
 }
 
-// ResumeApproval resolves a paused sub-goal (task 171): it removes the matching
-// PendingApproval and, on approved, re-dispatches JUST that sub-goal (reusing
-// dispatchOne); on !approved, marks that sub-goal's attempt needs-human without
-// dispatching. When no pending approval remains, the plan is finalized to a terminal
-// status and reported.
+// HasPendingSubGoalApproval reports whether goalID currently has at least one
+// unresolved sub-goal require_approval entry persisted in RunStore (task 189).
+func (o *Orchestrator) HasPendingSubGoalApproval(goalID string) bool {
+	if o.runStore == nil {
+		return false
+	}
+	o.runStoreMu.Lock()
+	defer o.runStoreMu.Unlock()
+	rec, ok, err := o.runStore.Load(goalID)
+	if err != nil || !ok {
+		return false
+	}
+	return len(rec.Pending) > 0
+}
+
+// ResumeApproval resolves a paused sub-goal (tasks 171 and 189): it removes the
+// matching PendingApproval and, on approved, re-dispatches that sub-goal plus
+// any sibling sub-goals whose attempts were halted/unattempted due to the pause;
+// on !approved, marks that sub-goal's attempt needs-human without dispatching.
+// When no pending approval remains, the plan is finalized to a terminal status,
+// projected into StatusRegistry, audited with ActionCompletion, and reported.
 func (o *Orchestrator) ResumeApproval(ctx context.Context, goalID, taskID string, approved bool) error {
 	if o.runStore == nil {
 		return fmt.Errorf("orchestrator: ResumeApproval: no run store configured")
 	}
 
-	// 1. Remove the pending approval for taskID.
+	// 1. Remove the pending approval for taskID and snapshot current attempt states.
 	o.runStoreMu.Lock()
 	rec, ok, err := o.runStore.Load(goalID)
 	if err != nil {
@@ -209,21 +247,30 @@ func (o *Orchestrator) ResumeApproval(ctx context.Context, goalID, taskID string
 		return fmt.Errorf("orchestrator: ResumeApproval: no pending approval for goal %q task %q", goalID, taskID)
 	}
 	rec.Pending = kept
-	// On approve, clear the awaiting-approval status BEFORE re-dispatch so the
-	// task-170 pause-halt does not block this resumed sub-goal (it stops NEW
-	// sub-goals; a resume is an explicit continuation). finalizeAfterApproval sets
-	// the final status once the re-dispatch completes.
-	if approved {
+	hasMorePending := len(kept) > 0
+	if approved && !hasMorePending {
 		rec.Status = runstore.StatusRunning
 	}
 	planJSON := rec.Plan
+	attemptStatus := make(map[string]runstore.Status, len(rec.Attempts))
+	for _, a := range rec.Attempts {
+		attemptStatus[a.TaskID] = a.Status
+	}
 	_ = o.runStore.Save(rec)
 	o.runStoreMu.Unlock()
 
-	// 2. Resume (re-dispatch) or abort (mark needs-human).
+	var plan Plan
+	hasPlan := len(planJSON) > 0 && json.Unmarshal(planJSON, &plan) == nil
+
+	// 2. Resume (re-dispatch target and halted siblings) or abort (mark needs-human).
 	if approved {
-		var plan Plan
-		if uerr := json.Unmarshal(planJSON, &plan); uerr != nil {
+		if !hasPlan {
+			var uerr error
+			if len(planJSON) > 0 {
+				uerr = json.Unmarshal(planJSON, &plan)
+			} else {
+				uerr = fmt.Errorf("empty plan payload")
+			}
 			return fmt.Errorf("orchestrator: ResumeApproval: unmarshal plan for goal %q: %w", goalID, uerr)
 		}
 		var target *SubGoal
@@ -237,13 +284,73 @@ func (o *Orchestrator) ResumeApproval(ctx context.Context, goalID, taskID string
 			return fmt.Errorf("orchestrator: ResumeApproval: task %q not in plan for goal %q", taskID, goalID)
 		}
 		if err := o.configurePlanPolicy(plan); err != nil {
+			o.registry.SetState(goalID, StateFailed)
 			return fmt.Errorf("orchestrator: ResumeApproval: %w", err)
 		}
+		if hasMorePending {
+			o.setRecordStatus(goalID, runstore.StatusRunning)
+		}
+		o.registry.SetState(goalID, StateDispatching)
 		if _, derr := o.dispatchOne(ctx, plan, *target); derr != nil {
+			o.registry.SetState(goalID, StateFailed)
 			return fmt.Errorf("orchestrator: ResumeApproval: re-dispatch task %q: %w", taskID, derr)
 		}
+
+		// When no other sub-goal approvals remain and target did not re-enter
+		// awaiting-approval, dispatch all remaining halted/unattempted siblings.
+		if !hasMorePending && !o.planAwaitingApproval(goalID) {
+			var siblings []SubGoal
+			for _, s := range plan.SubGoals {
+				if s.Task.ID == taskID {
+					continue
+				}
+				st, recorded := attemptStatus[s.Task.ID]
+				if !recorded || st == runstore.StatusRunning {
+					siblings = append(siblings, s)
+				}
+			}
+			if len(siblings) > 0 {
+				denyAuditErrs := make([]error, len(siblings))
+				var wg sync.WaitGroup
+				wg.Add(len(siblings))
+				for i := range siblings {
+					go func(i int, sib SubGoal) {
+						defer wg.Done()
+						_, denyAuditErrs[i] = o.dispatchOne(ctx, plan, sib)
+					}(i, siblings[i])
+				}
+				wg.Wait()
+				for _, aerr := range denyAuditErrs {
+					if aerr != nil {
+						o.registry.SetState(goalID, StateFailed)
+						return fmt.Errorf("orchestrator: ResumeApproval: audit spawn-decided deny: %w", aerr)
+					}
+				}
+			}
+		}
 	} else {
+		var targetRecipe string
+		if hasPlan {
+			for _, s := range plan.SubGoals {
+				if s.Task.ID == taskID {
+					targetRecipe = s.RecipeName
+					break
+				}
+			}
+		}
 		o.recordAttempt(goalID, taskID, runstore.StatusNeedsHuman, "denied by operator")
+		o.registry.SetSubGoal(goalID, SubGoalProgress{Name: taskID, Recipe: targetRecipe, State: "failed"})
+		if !hasMorePending && hasPlan {
+			for _, s := range plan.SubGoals {
+				if s.Task.ID == taskID {
+					continue
+				}
+				if st, recorded := attemptStatus[s.Task.ID]; recorded && st == runstore.StatusRunning {
+					o.recordAttempt(goalID, s.Task.ID, runstore.StatusFailed, "halted: approval denied")
+					o.registry.SetSubGoal(goalID, SubGoalProgress{Name: s.Task.ID, Recipe: s.RecipeName, State: "failed"})
+				}
+			}
+		}
 	}
 
 	// 3. Finalize the plan when no pending approval remains.
@@ -251,10 +358,8 @@ func (o *Orchestrator) ResumeApproval(ctx context.Context, goalID, taskID string
 	return nil
 }
 
-// finalizeAfterApproval sets a terminal status and reports once when a goal has no
-// remaining pending approvals (task 171). A denied/needs-human sub-goal makes the
-// plan terminal-Failed; all-completed makes it Completed; anything else stays
-// StatusRunning (some sub-goal is neither done nor pending).
+// finalizeAfterApproval sets a terminal status, updates StatusRegistry, emits
+// ActionCompletion, and reports once when a goal has no remaining pending approvals.
 func (o *Orchestrator) finalizeAfterApproval(ctx context.Context, goalID string) {
 	if o.runStore == nil {
 		return
@@ -270,23 +375,44 @@ func (o *Orchestrator) finalizeAfterApproval(ctx context.Context, goalID string)
 		rec.Status = runstore.StatusAwaitingApproval
 		_ = o.runStore.Save(rec)
 		o.runStoreMu.Unlock()
+		if ctx.Err() == nil {
+			o.registry.SetState(goalID, StateAwaitingApproval)
+		}
 		return
 	}
+
+	var plan Plan
+	hasPlan := len(rec.Plan) > 0 && json.Unmarshal(rec.Plan, &plan) == nil
+
 	anyUnresolved := false
-	allCompleted := len(rec.Attempts) > 0
+	attemptByTask := make(map[string]runstore.AttemptState, len(rec.Attempts))
 	for _, a := range rec.Attempts {
-		switch a.Status {
-		case runstore.StatusNeedsHuman, runstore.StatusFailed:
+		attemptByTask[a.TaskID] = a
+		if a.Status == runstore.StatusNeedsHuman || a.Status == runstore.StatusFailed {
 			anyUnresolved = true
-		case runstore.StatusCompleted:
-			// ok
-		default:
-			allCompleted = false
-		}
-		if a.Status != runstore.StatusCompleted {
-			allCompleted = false
 		}
 	}
+
+	allCompleted := false
+	if hasPlan && len(plan.SubGoals) > 0 {
+		allCompleted = true
+		for _, s := range plan.SubGoals {
+			a, exists := attemptByTask[s.Task.ID]
+			if !exists || a.Status != runstore.StatusCompleted {
+				allCompleted = false
+				break
+			}
+		}
+	} else if len(rec.Attempts) > 0 {
+		allCompleted = true
+		for _, a := range rec.Attempts {
+			if a.Status != runstore.StatusCompleted {
+				allCompleted = false
+				break
+			}
+		}
+	}
+
 	var final runstore.Status
 	switch {
 	case anyUnresolved:
@@ -302,7 +428,62 @@ func (o *Orchestrator) finalizeAfterApproval(ctx context.Context, goalID string)
 
 	if final == runstore.StatusCompleted || final == runstore.StatusFailed {
 		o.releasePlanPolicy(goalID)
-		_ = o.reporter.Report(ctx, fmt.Sprintf("Goal %q resolved after approval: %s", goalID, final))
+		o.emitFleetEvent(audit.AuditEvent{Action: audit.ActionCompletion, TaskID: goalID, RunID: goalID})
+		if ctx.Err() == nil {
+			if final == runstore.StatusCompleted {
+				o.registry.SetState(goalID, StateDone)
+			} else {
+				o.registry.SetState(goalID, StateFailed)
+			}
+		}
+		reportMsg := fmt.Sprintf("Goal %q resolved after approval: %s", goalID, final)
+		if hasPlan && len(plan.SubGoals) > 0 {
+			res := buildPlanResultFromAttempts(plan, attemptByTask)
+			reportMsg = fmt.Sprintf("%s\n%s", reportMsg, RenderPlanResult(res))
+		}
+		_ = o.reporter.Report(ctx, reportMsg)
+	}
+}
+
+func buildPlanResultFromAttempts(plan Plan, attemptByTask map[string]runstore.AttemptState) PlanResult {
+	outcomes := make([]SubGoalOutcome, len(plan.SubGoals))
+	for i, s := range plan.SubGoals {
+		a, exists := attemptByTask[s.Task.ID]
+		switch {
+		case exists && a.Status == runstore.StatusCompleted:
+			detail := a.Detail
+			if detail == "" {
+				detail = "dispatched"
+			}
+			outcomes[i] = SubGoalOutcome{
+				SubGoal: s.Task.Spec,
+				Recipe:  s.RecipeName,
+				Success: true,
+				Detail:  detail,
+			}
+		case exists:
+			detail := a.Detail
+			if detail == "" {
+				detail = string(a.Status)
+			}
+			outcomes[i] = SubGoalOutcome{
+				SubGoal: s.Task.Spec,
+				Recipe:  s.RecipeName,
+				Success: false,
+				Detail:  detail,
+			}
+		default:
+			outcomes[i] = SubGoalOutcome{
+				SubGoal: s.Task.Spec,
+				Recipe:  s.RecipeName,
+				Success: false,
+				Detail:  "not dispatched",
+			}
+		}
+	}
+	return PlanResult{
+		Goal:     plan.Goal,
+		Outcomes: outcomes,
 	}
 }
 
@@ -369,14 +550,15 @@ func RehydrateInFlight(store runstore.Store) ([]runstore.Record, error) {
 	return store.ListInFlight()
 }
 
-// ResumeFromRecord re-drives dispatch for a rehydrated record, re-dispatching ONLY
-// sub-goals whose TaskID has no completed attempt in rec.Attempts. A sub-goal with
-// a running (crashed mid-dispatch) or absent attempt IS re-dispatched: running-and-
-// crashed is indistinguishable from never-started at this scope, and the idempotency
-// rule is specifically "never DOUBLE-dispatch a COMPLETED attempt" (re-running an
-// interrupted one is correct and safe). The plan is reconstructed from rec.Plan and
-// the SAME dispatch path the normal flow uses is invoked on the filtered remainder.
+// ResumeFromRecord re-drives dispatch for a rehydrated StatusRunning record,
+// re-dispatching ONLY sub-goals whose TaskID has no completed attempt in
+// rec.Attempts. Records paused in StatusAwaitingApproval (or holding unresolved
+// Pending approvals) are refused so a crash-restart never bypasses human approval.
 func (o *Orchestrator) ResumeFromRecord(ctx context.Context, rec runstore.Record) (PlanResult, error) {
+	if rec.Status == runstore.StatusAwaitingApproval || len(rec.Pending) > 0 {
+		return PlanResult{}, fmt.Errorf("orchestrator: resume goal %q: plan is awaiting human approval", rec.GoalID)
+	}
+
 	var plan Plan
 	if err := json.Unmarshal(rec.Plan, &plan); err != nil {
 		return PlanResult{}, fmt.Errorf("orchestrator: resume goal %q: unmarshal plan: %w", rec.GoalID, err)

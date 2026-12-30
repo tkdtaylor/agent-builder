@@ -16,6 +16,18 @@ import (
 // re-plans. Callers match it with errors.Is.
 var ErrGoalAttemptsExhausted = errors.New("orchestrator: goal attempts exhausted")
 
+// HasPendingApproval reports whether any sub-goal outcome paused awaiting human
+// approval (either hitting require_approval directly or skipped because an
+// earlier sibling in the same plan paused for approval).
+func (r PlanResult) HasPendingApproval() bool {
+	for _, o := range r.Outcomes {
+		if o.AwaitingApproval || o.Detail == "awaiting approval" || o.Detail == "paused: plan awaiting approval" {
+			return true
+		}
+	}
+	return false
+}
+
 // HasTerminalFailure reports whether the plan result carries at least one failed
 // sub-goal outcome (the signal RunToCompletion folds and re-plans on). A
 // fully-successful or empty (paused) result has none.
@@ -50,7 +62,7 @@ func (r PlanResult) FailureDetails() []string {
 // ConfirmAndPlanToCompletion runs a bounded, goal-level re-plan loop (ADR 065, task 179).
 // When maxAttempts > 1:
 //   - Loops up to maxAttempts attempts (resuming from persisted attempt in RunStore if present).
-//   - Stops immediately if paused for approval (len(result.Outcomes) == 0 && err == nil) or cancelled (ctx.Err() != nil).
+//   - Stops immediately if paused for plan-level or sub-goal approval (len(result.Outcomes) == 0 || result.HasPendingApproval()) or cancelled (ctx.Err() != nil).
 //   - Stops immediately on full success (!result.HasTerminalFailure() && err == nil).
 //   - On terminal failure with attempts remaining, folds failed sub-goal details into the original goal text,
 //     updates Record.Attempt in RunStore, and re-plans.
@@ -62,11 +74,29 @@ func (o *Orchestrator) ConfirmAndPlanToCompletion(ctx context.Context, goal supe
 	if maxAttempts <= 1 {
 		return o.confirmAndPlanOnce(ctx, goal)
 	}
-
 	attempt := o.loadAttemptCount(goal.ID)
-	currentGoal := goal
-	var last PlanResult
+	return o.confirmAndPlanFromAttempt(ctx, goal, goal, attempt, maxAttempts, PlanResult{})
+}
 
+// ContinueAfterResumeFailure continues the bounded goal-level re-plan loop when an
+// operator-approved plan attempt terminates with a sub-goal failure (task 189).
+func (o *Orchestrator) ContinueAfterResumeFailure(ctx context.Context, goal supervisor.Task, firstResult PlanResult, maxAttempts int) (PlanResult, error) {
+	if maxAttempts <= 1 || !firstResult.HasTerminalFailure() || firstResult.HasPendingApproval() {
+		return firstResult, nil
+	}
+	attempt := o.loadAttemptCount(goal.ID)
+	if attempt < 1 {
+		attempt = 1
+		o.saveAttemptCount(goal.ID, attempt)
+	}
+	currentGoal := goal
+	if attempt < maxAttempts {
+		currentGoal.Spec = FoldGoalText(goal.Spec, firstResult.FailureDetails())
+	}
+	return o.confirmAndPlanFromAttempt(ctx, goal, currentGoal, attempt, maxAttempts, firstResult)
+}
+
+func (o *Orchestrator) confirmAndPlanFromAttempt(ctx context.Context, baseGoal, currentGoal supervisor.Task, attempt, maxAttempts int, last PlanResult) (PlanResult, error) {
 	for attempt < maxAttempts {
 		if ctx.Err() != nil {
 			return last, ctx.Err()
@@ -74,7 +104,7 @@ func (o *Orchestrator) ConfirmAndPlanToCompletion(ctx context.Context, goal supe
 		attempt++
 		// Persist the attempt BEFORE dispatch so a crash mid-attempt does not let a
 		// restart re-run past the configured budget.
-		o.saveAttemptCount(goal.ID, attempt)
+		o.saveAttemptCount(baseGoal.ID, attempt)
 
 		result, err := o.confirmAndPlanOnce(ctx, currentGoal)
 		last = result
@@ -83,8 +113,9 @@ func (o *Orchestrator) ConfirmAndPlanToCompletion(ctx context.Context, goal supe
 			return result, err
 		}
 
-		// If paused for approval or cancelled, return immediately without consuming further attempts.
-		if (len(result.Outcomes) == 0 && err == nil) || ctx.Err() != nil {
+		// If paused for plan-level approval, sub-goal approval, or cancelled,
+		// return immediately without consuming further attempts or wiping Record.Pending.
+		if len(result.Outcomes) == 0 || result.HasPendingApproval() || ctx.Err() != nil {
 			return result, nil
 		}
 
@@ -92,17 +123,17 @@ func (o *Orchestrator) ConfirmAndPlanToCompletion(ctx context.Context, goal supe
 			return result, nil
 		}
 
-		// Fold the failure detail into the ORIGINAL goal text (not the already-folded
+		// Fold the failure detail into the base goal text (not the already-folded
 		// text) so successive re-plans do not accrete stale detail from prior rounds.
 		if attempt < maxAttempts {
-			currentGoal.Spec = FoldGoalText(goal.Spec, result.FailureDetails())
+			currentGoal.Spec = FoldGoalText(baseGoal.Spec, result.FailureDetails())
 		}
 	}
 
-	o.escalateExhausted(ctx, goal.ID, attempt)
-	o.registry.SetState(goal.ID, StateFailed)
-	o.markRunStoreFailed(goal.ID)
-	return last, fmt.Errorf("%w: goal %q after %d attempts", ErrGoalAttemptsExhausted, goal.ID, attempt)
+	o.escalateExhausted(ctx, baseGoal.ID, attempt)
+	o.registry.SetState(baseGoal.ID, StateFailed)
+	o.markRunStoreFailed(baseGoal.ID)
+	return last, fmt.Errorf("%w: goal %q after %d attempts", ErrGoalAttemptsExhausted, baseGoal.ID, attempt)
 }
 
 // RunToCompletion runs a bounded, goal-level re-plan loop (ADR 065, task 169). It
@@ -143,8 +174,9 @@ func (o *Orchestrator) saveAttemptCount(goalID string, attempt int) {
 	_ = o.runStore.Save(rec)
 }
 
-// markRunStoreFailed marks the goal record as StatusFailed when all retry attempts
-// have been exhausted. Best-effort; a nil RunStore is a no-op.
+// markRunStoreFailed marks the goal record as StatusFailed and clears any pending
+// approvals when a plan is rejected or retry attempts are exhausted. Best-effort;
+// a nil RunStore is a no-op.
 func (o *Orchestrator) markRunStoreFailed(goalID string) {
 	if o.runStore == nil {
 		return
@@ -155,6 +187,7 @@ func (o *Orchestrator) markRunStoreFailed(goalID string) {
 	if err != nil || !ok {
 		rec = runstore.Record{GoalID: goalID}
 	}
+	rec.Pending = nil
 	rec.Status = runstore.StatusFailed
 	_ = o.runStore.Save(rec)
 }

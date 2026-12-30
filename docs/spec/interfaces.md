@@ -589,8 +589,8 @@ const (
     MsgInfo                       // new info for an in-flight goal (GoalID + Text)
     MsgCancel                     // cancel a goal + tear down its workers (GoalID)
     MsgConfirm                    // confirm clarification is complete and proceed to planning (ADR 058)
-    MsgApprove                    // approve a paused sub-goal (GoalID + TaskID) → re-dispatch (task 171)
-    MsgDeny                       // deny a paused sub-goal (GoalID + TaskID) → needs-human (task 171)
+    MsgApprove                    // approve a paused plan (TaskID == "") or sub-goal (TaskID != "") (tasks 171, 189)
+    MsgDeny                       // deny a paused plan (TaskID == "") or sub-goal (TaskID != "") (tasks 171, 189)
 )
 
 type Message struct {
@@ -598,54 +598,26 @@ type Message struct {
     GoalID string      // addresses status/info/cancel/confirm/approve/deny; the new goal's ID for new-goal
     Goal   Task        // populated for MsgNewGoal
     Text   string      // info payload / free-form
-    TaskID string      // the paused sub-goal addressed by MsgApprove/MsgDeny (task 171)
+    TaskID string      // empty for plan-level approve/deny; paused sub-goal ID for sub-goal approve/deny (tasks 171, 189)
 }
 
-// Stdin command grammar (parseMessageLine) and Telegram reply-to derivation
-// (deriveMessage) both recognize, in addition to status/info/cancel/confirm:
-//   approve <goalID> <taskID>   → MsgApprove (Telegram reply-to form: "approve <taskID>")
-//   deny <goalID> <taskID>      → MsgDeny    (Telegram reply-to form: "deny <taskID>")
-// Missing tokens are ErrMalformedInput on stdin; a standalone approve/deny with no
-// reply-to falls through to MsgNewGoal on Telegram, mirroring confirm.
+// Stdin command grammar (parseMessageLine) recognizes, in addition to status/info/cancel/confirm:
+//   approve <goalID>            -> MsgApprove (TaskID == "", plan-level approval)
+//   deny <goalID>               -> MsgDeny    (TaskID == "", plan-level rejection)
+//   approve <goalID> <taskID>   -> MsgApprove (TaskID == <taskID>, sub-goal approval; Telegram reply-to form: "approve <taskID>")
+//   deny <goalID> <taskID>      -> MsgDeny    (TaskID == <taskID>, sub-goal denial; Telegram reply-to form: "deny <taskID>")
+// 1-token or >=4-token approve/deny lines return ErrMalformedInput on stdin; a standalone
+// approve/deny with no reply-to falls through to MsgNewGoal on Telegram, mirroring confirm.
 
 type MessageSource interface {
     Next() (msg Message, ok bool, err error)
 }
 ```
 
-- **Implementors:** `*cli.envMessageSource` (the env/stdin line-oriented local-test
-  source — see `docs/spec/configuration.md` for the grammar); `cli.goalSourceAdapter`
-  (adapts a goal-only `GoalSource` into a `MessageSource` yielding each goal as a
-  `MsgNewGoal`, preserving the goal-only test/producer path); `*telegram.Adapter` (the
-  live Telegram inbound channel, `AGENT_BUILDER_INBOUND=telegram`).
-- **`telegram.Adapter` construction + termination contract (task 157):** `telegram.NewAdapter(telegram.Config{…})`
-  takes two shutdown-related fields — `Ctx context.Context` (the shutdown-observing seam,
-  set at assembly from the control loop's top-level context; nil ⇒ `context.Background()`)
-  and `PollBackoff time.Duration` (the context-aware wait between internal `getUpdates`
-  re-poll attempts; ≤0 ⇒ 1s). `Adapter.Next()` re-polls internally on an empty or
-  fully-rejected batch and returns `ok=false` **only** when `Ctx` is cancelled — never on
-  a single idle/rejected poll, and it retries a transport failure rather than returning a
-  fatal error (behavior B-040). The `Ctx` is wired end-to-end: `runOrchestrate` creates one
-  cancellable context, threads it through `assembleOrchestrate`/`inboundFromEnv`/`assembleTelegramInbound`
-  into `NewAdapter`, and hands the same context to `runControlLoop`, so one cancel tears
-  down both the adapter's poll loop and the control loop.
-- **Inbound envelope role assertion (task 163):** on the envelope-mode path, after
-  `envelope.VerifyAndOpen` succeeds the adapter also asserts `env.From == "operator" &&
-  env.To == "orchestrator"`, mirroring `internal/channel/worker/transport.go`'s
-  `Receiver.verifyOpen` (task 098 SEC-001 — do not rely solely on key separation for role
-  correctness). A role-mismatched envelope that otherwise passes `VerifyAndOpen` is
-  rejected before `processPlaintext`/armor is ever invoked, and the rejection emits an
-  `audit.ActionChannelReject` event whose `Detail.Reason` is the distinct string
-  `"role_mismatch"` (not the generic `"envelope_rejected"` fallback), matching the worker
-  transport's reason string for the same underlying check.
-- **Consumers:** `cli.runControlLoop` — the single control-loop goroutine is the ONLY
-  reader of the seam (no concurrent `Next()` races, ADR 054 §1). It routes each
-  `Message` by `Kind`: `MsgNewGoal` → create the goal's command mailbox, register it
-  `Queued`, spawn a goal actor (register-then-start ordering); `MsgStatus` → the status
-  handler (body is task 114; empty GoalID = fleet); `MsgInfo`/`MsgCancel`/`MsgConfirm` → the
-  addressed goal's per-goal command mailbox (a buffered `chan supervisor.Message` keyed
-  by goalID). An `info`/`cancel`/`confirm` for an unknown goalID yields a graceful "no such goal"
-  report over the `Reporter` — never a panic, and no mailbox is auto-created.
+- **Implementors:** `*cli.envMessageSource` (the env/stdin line-oriented local-test source, see `docs/spec/configuration.md` for the grammar); `cli.goalSourceAdapter` (adapts a goal-only `GoalSource` into a `MessageSource` yielding each goal as a `MsgNewGoal`, preserving the goal-only test/producer path); `*telegram.Adapter` (the live Telegram inbound channel, `AGENT_BUILDER_INBOUND=telegram`).
+- **`telegram.Adapter` construction + termination contract (task 157):** `telegram.NewAdapter(telegram.Config{...})` takes two shutdown-related fields: `Ctx context.Context` (the shutdown-observing seam, set at assembly from the control loop's top-level context; nil => `context.Background()`) and `PollBackoff time.Duration` (the context-aware wait between internal `getUpdates` re-poll attempts; <=0 => 1s). `Adapter.Next()` re-polls internally on an empty or fully-rejected batch and returns `ok=false` **only** when `Ctx` is cancelled, never on a single idle/rejected poll, and it retries a transport failure rather than returning a fatal error (behavior B-040). The `Ctx` is wired end-to-end: `runOrchestrate` creates one cancellable context, threads it through `assembleOrchestrate`/`inboundFromEnv`/`assembleTelegramInbound` into `NewAdapter`, and hands the same context to `runControlLoop`, so one cancel tears down both the adapter's poll loop and the control loop.
+- **Inbound envelope role assertion (task 163):** on the envelope-mode path, after `envelope.VerifyAndOpen` succeeds the adapter also asserts `env.From == "operator" && env.To == "orchestrator"`, mirroring `internal/channel/worker/transport.go`'s `Receiver.verifyOpen` (task 098 SEC-001: do not rely solely on key separation for role correctness). A role-mismatched envelope that otherwise passes `VerifyAndOpen` is rejected before `processPlaintext`/armor is ever invoked, and the rejection emits an `audit.ActionChannelReject` event whose `Detail.Reason` is the distinct string `"role_mismatch"` (not the generic `"envelope_rejected"` fallback), matching the worker transport's reason string for the same underlying check.
+- **Consumers:** `cli.runControlLoop`: the single control-loop goroutine is the ONLY reader of the seam (no concurrent `Next()` races, ADR 054 §1). It routes each `Message` by `Kind`: `MsgNewGoal` -> create the goal's command mailbox, register it `Queued`, spawn a goal actor (register-then-start ordering); `MsgStatus` -> the status handler (task 114; empty GoalID = fleet); `MsgInfo`/`MsgCancel`/`MsgConfirm`/`MsgApprove`/`MsgDeny` -> the addressed goal's per-goal command mailbox (a buffered `chan supervisor.Message` keyed by goalID). An addressed command for an unknown goalID yields a graceful "no such goal" report over the `Reporter`, never a panic, and no mailbox is auto-created.
 - **Why a NEW seam, not a mutated `GoalSource`:** `GoalSource.Next() (Task, bool, error)`
   is left intact because it is also the per-worker, in-box recipe task source
   (`runtime.Run`'s `GoalSourceFactory` path) — a different inbound seam that must not be
@@ -839,9 +811,11 @@ func WithRunStore(s runstore.Store) Option
 // RehydrateInFlight returns every non-terminal run record (wraps Store.ListInFlight),
 // so a fresh process can discover the goals a crash interrupted.
 func RehydrateInFlight(store runstore.Store) ([]runstore.Record, error)
-// ResumeFromRecord re-drives dispatch for a rehydrated record, re-dispatching ONLY
-// sub-goals with no `completed` attempt in rec.Attempts (never double-dispatches a
-// completed attempt; re-runs an interrupted `running`/absent one).
+// ResumeFromRecord re-drives dispatch for a rehydrated StatusRunning record,
+// re-dispatching ONLY sub-goals with no `completed` attempt in rec.Attempts
+// (never double-dispatches a completed attempt; re-runs an interrupted
+// `running`/absent one). Refuses records in StatusAwaitingApproval or with
+// non-empty rec.Pending so crash recovery never auto-dispatches unapproved work (task 189).
 func (o *Orchestrator) ResumeFromRecord(ctx context.Context, rec runstore.Record) (PlanResult, error)
 
 // Bounded goal-level re-plan loop (ADR 065, task 169). RunToCompletion calls Handle;
@@ -853,26 +827,33 @@ func (o *Orchestrator) ResumeFromRecord(ctx context.Context, rec runstore.Record
 var ErrGoalAttemptsExhausted = errors.New("orchestrator: goal attempts exhausted")
 func (o *Orchestrator) RunToCompletion(ctx context.Context, goal supervisor.Task, maxAttempts int) (PlanResult, error)
 
-// Sustained autonomy loop wired into ConfirmAndPlan (ADR 065, task 179). WithGoalMaxAttempts
-// sets the goal-level re-plan attempt budget (default 1). ConfirmAndPlan delegates to
-// ConfirmAndPlanToCompletion, running a bounded re-plan loop up to maxAttempts: on a
-// terminal sub-goal failure it folds failure details into the goal text via FoldGoalText,
-// updates Record.Attempt in RunStore, and re-plans. Full success returns immediately;
-// StateAwaitingApproval and context cancellation return immediately without consuming
-// retry attempts. On exhaustion it escalates once via statusWriter and Reporter and returns
-// ErrGoalAttemptsExhausted.
+// Sustained autonomy loop wired into ConfirmAndPlan (ADR 065, task 179; ADR 067, task 189).
+// WithGoalMaxAttempts sets the goal-level re-plan attempt budget (default 1).
+// ConfirmAndPlan delegates to ConfirmAndPlanToCompletion, running a bounded re-plan loop
+// up to maxAttempts: on a terminal sub-goal failure it folds failure details into the goal
+// text via FoldGoalText, updates Record.Attempt in RunStore, and re-plans. Full success,
+// plan-level StateAwaitingApproval, sub-goal PlanResult.HasPendingApproval(), and context
+// cancellation return immediately without consuming retry attempts or overwriting
+// Record.Pending. ContinueAfterResumeFailure resumes the remaining attempt budget when
+// a plan approved via ResumeWithFold fails during dispatch.
 func WithGoalMaxAttempts(n int) Option
 func (o *Orchestrator) ConfirmAndPlanToCompletion(ctx context.Context, goal supervisor.Task, maxAttempts int) (PlanResult, error)
+func (o *Orchestrator) ContinueAfterResumeFailure(ctx context.Context, goal supervisor.Task, firstResult PlanResult, maxAttempts int) (PlanResult, error)
 
-// Sub-goal approval resume/abort + timeout escalation (ADR 065, task 171):
-// ResumeApproval resolves a task-170 pending approval, re-dispatching the sub-goal
-// on approved (reusing dispatchOne) or marking it needs-human on !approved, then
-// finalizing the plan when no pending approval remains. SweepApprovalTimeouts
-// escalates each pending approval older than timeout over the Reporter exactly once
-// (the per-pending Escalated flag makes it idempotent); now is injected for testing.
+// Sub-goal approval resume/abort + timeout escalation (ADR 065, task 171; ADR 067, task 189):
+// HasPendingSubGoalApproval reports whether goalID currently has unresolved Pending entries
+// in RunStore. ResumeApproval resolves a pending sub-goal approval, re-dispatching the
+// approved sub-goal plus any sibling sub-goals halted/unattempted due to the pause (or
+// marking the sub-goal needs-human and halted siblings failed on !approved), then
+// finalizing StatusRegistry (StateDone/StateFailed), emitting audit.ActionCompletion,
+// marking RunStore terminal, and reporting the final PlanResult when no pending approval
+// remains. SweepApprovalTimeouts escalates each pending approval older than timeout over
+// the Reporter exactly once (the per-pending Escalated flag makes it idempotent).
+func (o *Orchestrator) HasPendingSubGoalApproval(goalID string) bool
 func (o *Orchestrator) ResumeApproval(ctx context.Context, goalID, taskID string, approved bool) error
 func (o *Orchestrator) SweepApprovalTimeouts(ctx context.Context, now time.Time, timeout time.Duration)
-// PlanResult failure inspectors used by the loop:
+// PlanResult inspectors used by the loop:
+func (r PlanResult) HasPendingApproval() bool   // any sub-goal outcome AwaitingApproval == true
 func (r PlanResult) HasTerminalFailure() bool   // any sub-goal outcome Success == false
 func (r PlanResult) FailureDetails() []string   // Detail of each failed outcome, folded into the re-plan goal
 
@@ -1391,18 +1372,21 @@ type Config struct {
 	GitToken         string
 	GitHubToken      string
 
-	// DispatchedTask (ADR 055 seam 2, task 119): when non-nil, Run uses this
-	// single task as the worker's goal instead of calling the recipe's
-	// file-based GoalSourceFactory. Set by the orchestrate dispatch closure;
-	// nil for the single-task `run` subcommand (file-discovery unchanged).
+	// DispatchedTask (ADR 055 seam 2, task 119; ADR 067, task 189): when non-nil,
+	// Run uses this single task as the worker's goal instead of calling the
+	// recipe's file-based GoalSourceFactory, and skips tasksource.StatusWriter
+	// markdown lookups so synthetic orchestrated sub-goal IDs (e.g. "goal-1-0")
+	// never fail before OnRequireApproval fires. Nil for the single-task `run`
+	// subcommand (file-discovery and StatusWriter unchanged).
 	DispatchedTask *supervisor.Task
 
-	// OnRequireApproval (ADR 065, task 170): optional hook fired from Run's policy
-	// gate require_approval branch ONLY (never a genuine deny), with the dispatched
-	// task and the halt reason, BEFORE Run returns nil. Lets the orchestrator (when
-	// a RunStore is configured) persist a runstore.PendingApproval and pause further
-	// dispatch. Nil for the single-task `run` subcommand: the require_approval path
-	// is byte-for-byte unchanged (REQ-073-01 preserved).
+	// OnRequireApproval (ADR 065, task 170; ADR 067, task 189): optional hook
+	// fired from Run's policy gate require_approval branch ONLY (never a genuine
+	// deny), with the dispatched task and the halt reason, BEFORE Run returns nil.
+	// Lets the orchestrator (when a RunStore is configured) persist a
+	// runstore.PendingApproval, emit a sub-goal approval prompt, and pause further
+	// dispatch until ResumeApproval runs. Nil for the single-task `run` subcommand:
+	// the require_approval path is byte-for-byte unchanged (REQ-073-01 preserved).
 	OnRequireApproval func(task supervisor.Task, reason string)
 
 	// AuditSink (ADR 067, task 188): optional shared audit.Sink injected by

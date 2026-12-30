@@ -115,7 +115,9 @@ Four entry points, from simplest to most capable:
 ```
 build a CLI that prints the current git branch
 status                     # fleet-wide status
-confirm goal-1             # approve a plan awaiting operator approval
+confirm goal-1             # confirm intake clarification when ready
+approve goal-1             # approve a plan awaiting operator approval
+approve goal-1 goal-1-0    # approve a sub-goal awaiting policy approval
 cancel goal-1              # cancel a goal
 ```
 

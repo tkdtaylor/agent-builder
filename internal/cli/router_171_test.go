@@ -30,7 +30,7 @@ func TestTC171_01_ParseApproveDeny(t *testing.T) {
 
 func TestTC171_02_ParseApproveDenyMalformed(t *testing.T) {
 	seq := 0
-	for _, line := range []string{"approve goal-7", "approve", "deny goal-7", "deny"} {
+	for _, line := range []string{"approve", "deny", "approve goal-7 task-3 extra", "deny goal-7 task-3 extra"} {
 		_, ok, err := parseMessageLine(line, &seq)
 		if ok {
 			t.Errorf("%q: ok=true, want false (malformed, never downgraded to new-goal)", line)
