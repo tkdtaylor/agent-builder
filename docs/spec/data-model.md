@@ -908,9 +908,9 @@ Terminal       bool                         true when this retry cycle is comple
 
 ### State: Durable Run Journal (`internal/runstore`, ADR 065)
 
-The crash-safe, file-backed per-goal run state. A stdlib-only leaf; no caller is wired yet (task 168). See `interfaces.md` §`internal/runstore` seam for the `Store` contract and on-disk layout.
+The crash-safe, file-backed per-goal run state (`internal/runstore.FileStore`), wired into `internal/orchestrator` (`WithRunStore`) and `agent-builder daemon` (`AGENT_BUILDER_RUN_STORE_DIR`). See `interfaces.md` §`internal/runstore` seam for the `Store` contract and on-disk layout. `FileStore` deep-copies `Record` slices (`Plan`, `Attempts`, `Pending`) on `Save`, `Load`, and `ListInFlight` so caller mutations never alias the in-memory index, and automatically compacts `journal.jsonl` into `snapshot.json` (with temp-file `Sync()`, atomic `os.Rename`, and parent-directory `Sync()`) once journal operations reach `DefaultCompactThreshold` (`256`, configurable via `SetCompactThreshold`).
 
-**`internal/memoryguard.DurableStore[P]` (task 172)** uses the SAME on-disk layout and crash-safety rules (append-only fsync'd `journal.jsonl` of `{key, value, stored_id}` lines and tombstones, atomic temp+rename `snapshot.json` of a `map[key]{value, stored_id}` index, truncated-final-line tolerance, mid-file-corruption fail-loud). It is a fully INDEPENDENT reimplementation, not a shared package: `internal/memoryguard` must stay a stdlib-only leaf (F-012) and cannot import `internal/runstore`. Beyond the journal, every `DurableStore` write is memory-guard write-gated and every read is memory-guard read-gated (fail-closed).
+**`internal/memoryguard.DurableStore[P]` (tasks 172, 193)** uses the same on-disk layout, automatic compaction threshold (`DefaultCompactThreshold = 256` with parent-directory `Sync()`), and crash-safety rules (append-only fsync'd `journal.jsonl` of `{key, value, stored_id, read_token, identity}` lines and tombstones, atomic temp+rename `snapshot.json` of a `map[key]{value, stored_id, read_token, identity}` index, truncated-final-line tolerance, mid-file-corruption fail-loud). It is an independent reimplementation because `internal/memoryguard` must stay a stdlib-only leaf (F-012) and cannot import `internal/runstore`. Every `DurableStore` write holds `s.mu` across `ValidateWrite` and journal append; every read queries an exact per-write `read_token` through `ValidateRead` and unmarshals redacted content (failing closed on denial); `Delete` runs `VerifyDelete` before committing a tombstone so transient transport errors leave `stored_id` intact for retry; and managed `memory-guard serve` daemons persist their state under `<dir>/memory-guard` and terminate cleanly on `Close()`.
 
 #### Value: `runstore.Status` (closed enum)
 
@@ -966,7 +966,7 @@ Attempt     int                        goal-level re-plan attempt counter (omite
 ```
 
 - **Identity:** one `Record` is the full durable state of one goal's run, keyed by `GoalID`.
-- **Lifecycle:** appended (never mutated in place) to `journal.jsonl` on every `Save`/`Delete`; folded into an in-memory index at construction and after each write; snapshotted to `snapshot.json` by `Compact`.
+- **Lifecycle:** appended (never mutated in place) to `journal.jsonl` on every `Save`/`Delete`; deep-copied into an in-memory index at construction and on every `Save`/`Load`/`ListInFlight`; snapshotted to `snapshot.json` (with parent-directory `Sync()` and journal truncation) manually by `Compact` or automatically past `DefaultCompactThreshold` (`256` journal operations).
 - **Relationships:** `Plan` is opaque JSON (runstore never imports the orchestrator's plan type). A `Deleted == true` record is a tombstone: it removes the goal from `Load`/`ListInFlight` and survives replay.
 
 ---

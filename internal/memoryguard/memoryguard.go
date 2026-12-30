@@ -19,6 +19,7 @@ package memoryguard
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,6 +31,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -38,6 +40,14 @@ import (
 // the memory-guard binary. When unset, the orchestrator degrades to in-memory
 // plan state with a structured warning (ADR 049 §3).
 const EnvVarMemoryGuardBin = "AGENT_BUILDER_MEMORY_GUARD_BIN"
+
+// EnvMemoryGuardStoreDir is passed in the daemon subprocess environment when a
+// persistent store directory is configured on Client / DurableStore.
+const EnvMemoryGuardStoreDir = "MEMORY_GUARD_STORE_DIR"
+
+// DefaultSocketTimeout bounds each Unix-socket dial, write, and read operation
+// so a wedged memory-guard server fails closed rather than hanging callers.
+const DefaultSocketTimeout = 10 * time.Second
 
 // ErrWriteGateDenied is returned by ValidateWrite when the memory-guard block
 // denies the write (allow=false or state=quarantine/block). It is distinct from
@@ -92,37 +102,109 @@ type ExecRunner interface {
 	Run(binPath string, reqJSON []byte) ([]byte, error)
 }
 
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+type daemonHandle struct {
+	cmd       *exec.Cmd
+	pid       int
+	tempDir   string
+	sock      string
+	done      chan struct{}
+	exited    atomic.Bool
+	ephemeral bool
+	gen       uint64
+}
+
+type cachedStoreFlag struct {
+	flagName string
+	isDir    bool
+}
+
 // realRunner is the production ExecRunner that communicates with the memory-guard
 // block over Unix domain socket IPC or shells out to the binary.
 type realRunner struct {
-	mu       sync.Mutex
-	sockPath string
-	proc     *exec.Cmd
-	tempDir  string
+	mu            sync.Mutex
+	daemon        *daemonHandle
+	nextGen       uint64
+	storeDir      string
+	socketTimeout time.Duration
+	flagCache     map[string]cachedStoreFlag
 }
 
 func newRealRunner() *realRunner {
-	r := &realRunner{}
+	r := &realRunner{
+		socketTimeout: DefaultSocketTimeout,
+		flagCache:     make(map[string]cachedStoreFlag),
+	}
 	runtime.SetFinalizer(r, func(runner *realRunner) {
 		_ = runner.Close()
 	})
 	return r
 }
 
+func (r *realRunner) setStoreDir(dir string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.storeDir = strings.TrimSpace(dir)
+}
+
+func (r *realRunner) setStoreDirIfUnset(dir string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.storeDir == "" {
+		r.storeDir = strings.TrimSpace(dir)
+	}
+}
+
+func (r *realRunner) setSocketTimeout(d time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if d <= 0 {
+		r.socketTimeout = DefaultSocketTimeout
+		return
+	}
+	r.socketTimeout = d
+}
+
+func (r *realRunner) getSocketTimeout() time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.socketTimeout <= 0 {
+		return DefaultSocketTimeout
+	}
+	return r.socketTimeout
+}
+
 func (r *realRunner) Run(binPath string, reqJSON []byte) ([]byte, error) {
+	timeout := r.getSocketTimeout()
 	if strings.HasSuffix(binPath, ".sock") {
-		return dialUnixSocket(binPath, reqJSON)
+		return dialUnixSocket(binPath, reqJSON, timeout)
 	}
 	if fi, err := os.Stat(binPath); err == nil && (fi.Mode()&os.ModeSocket != 0) {
-		return dialUnixSocket(binPath, reqJSON)
+		return dialUnixSocket(binPath, reqJSON, timeout)
 	}
 
 	if filepath.Base(binPath) == "memory-guard" {
-		sockPath, err := r.ensureDaemon(binPath)
-		if err != nil {
-			return nil, err
-		}
-		return dialUnixSocket(sockPath, reqJSON)
+		return r.runViaDaemon(binPath, reqJSON, timeout)
+	}
+
+	if r.hasManagedDaemon() {
+		return r.runViaDaemon(binPath, reqJSON, timeout)
 	}
 
 	cmd := exec.Command(binPath) //nolint:gosec // path is caller-supplied and validated at construction
@@ -134,9 +216,9 @@ func (r *realRunner) Run(binPath string, reqJSON []byte) ([]byte, error) {
 	if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && exitErr.ExitCode() == 2 && bytes.Contains(stderr.Bytes(), []byte("usage: memory-guard <serve|write|read>")) {
-			sockPath, daemonErr := r.ensureDaemon(binPath)
+			out, daemonErr := r.runViaDaemon(binPath, reqJSON, timeout)
 			if daemonErr == nil {
-				return dialUnixSocket(sockPath, reqJSON)
+				return out, nil
 			}
 		}
 		return stdout.Bytes(), err
@@ -144,76 +226,317 @@ func (r *realRunner) Run(binPath string, reqJSON []byte) ([]byte, error) {
 	return stdout.Bytes(), nil
 }
 
-func (r *realRunner) ensureDaemon(binPath string) (string, error) {
+func (r *realRunner) hasManagedDaemon() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.daemon != nil
+}
+
+func (r *realRunner) runViaDaemon(binPath string, reqJSON []byte, timeout time.Duration) ([]byte, error) {
+	sockPath, h, err := r.ensureDaemon(binPath)
+	if err != nil {
+		return nil, err
+	}
+	out, dialErr := dialUnixSocket(sockPath, reqJSON, timeout)
+	if dialErr != nil && waitForDaemonExit(h, 50*time.Millisecond) {
+		sockPath2, _, err2 := r.ensureDaemon(binPath)
+		if err2 != nil {
+			return nil, err2
+		}
+		return dialUnixSocket(sockPath2, reqJSON, timeout)
+	}
+	return out, dialErr
+}
+
+func waitForDaemonExit(h *daemonHandle, wait time.Duration) bool {
+	if h == nil {
+		return false
+	}
+	if h.exited.Load() {
+		return true
+	}
+	select {
+	case <-h.done:
+		return true
+	case <-time.After(wait):
+		return h.exited.Load()
+	}
+}
+
+func stopDaemon(h *daemonHandle) {
+	if h == nil {
+		return
+	}
+	if !h.exited.Load() && h.pid > 0 {
+		_ = syscall.Kill(-h.pid, syscall.SIGKILL)
+		if h.cmd != nil && h.cmd.Process != nil {
+			_ = h.cmd.Process.Kill()
+		}
+	}
+	<-h.done
+	if h.tempDir != "" {
+		_ = os.RemoveAll(h.tempDir)
+	}
+}
+
+func (r *realRunner) ensureDaemon(binPath string) (string, *daemonHandle, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if r.sockPath != "" && r.proc != nil && r.proc.Process != nil {
-		if err := r.proc.Process.Signal(syscall.Signal(0)); err == nil {
-			return r.sockPath, nil
+	if r.daemon != nil {
+		if !r.daemon.exited.Load() {
+			select {
+			case <-r.daemon.done:
+			default:
+				return r.daemon.sock, r.daemon, nil
+			}
 		}
+		stopDaemon(r.daemon)
+		r.daemon = nil
+	}
+
+	var mgDir string
+	var extraArgs []string
+	hasStoreFlag := false
+	hadPriorFiles := false
+	if r.storeDir != "" {
+		mgDir = filepath.Join(r.storeDir, "memory-guard")
+		if err := os.MkdirAll(mgDir, 0o700); err != nil {
+			return "", nil, fmt.Errorf("memoryguard: create daemon store dir %q: %w", mgDir, err)
+		}
+		hadPriorFiles = dirHasEntries(mgDir)
+		extraArgs, hasStoreFlag = r.resolveServeStoreArgsLocked(binPath, mgDir)
 	}
 
 	tmpDir, err := os.MkdirTemp("", "mg-sock-*")
 	if err != nil {
-		return "", fmt.Errorf("memoryguard: create temp dir for socket: %w", err)
+		return "", nil, fmt.Errorf("memoryguard: create temp dir for socket: %w", err)
 	}
 	sockPath := filepath.Join(tmpDir, "memory-guard.sock")
 
-	cmd := exec.Command(binPath, "serve", "--socket", sockPath) //nolint:gosec
+	args := append([]string{"serve", "--socket", sockPath}, extraArgs...)
+	cmd := exec.Command(binPath, args...) //nolint:gosec
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if mgDir != "" {
+		cmd.Dir = mgDir
+		cmd.Env = append(os.Environ(), EnvMemoryGuardStoreDir+"="+mgDir)
+	}
+	var stderrBuf lockedBuffer
+	cmd.Stderr = &stderrBuf
+
 	if err := cmd.Start(); err != nil {
 		_ = os.RemoveAll(tmpDir)
-		return "", fmt.Errorf("memoryguard: start memory-guard daemon: %w", err)
+		return "", nil, fmt.Errorf("memoryguard: start memory-guard daemon: %w", err)
 	}
+
+	r.nextGen++
+	ephemeral := mgDir == "" || (!hasStoreFlag && !hadPriorFiles)
+	h := &daemonHandle{
+		cmd:       cmd,
+		pid:       cmd.Process.Pid,
+		tempDir:   tmpDir,
+		sock:      sockPath,
+		done:      make(chan struct{}),
+		ephemeral: ephemeral,
+		gen:       r.nextGen,
+	}
+	go func() {
+		_ = cmd.Wait()
+		h.exited.Store(true)
+		close(h.done)
+	}()
 
 	deadline := time.Now().Add(5 * time.Second)
 	var ready bool
 	for time.Now().Before(deadline) {
+		select {
+		case <-h.done:
+			_ = os.RemoveAll(tmpDir)
+			return "", nil, fmt.Errorf("memoryguard: daemon exited before socket ready: %s", strings.TrimSpace(stderrBuf.String()))
+		default:
+		}
 		conn, dialErr := net.DialTimeout("unix", sockPath, 50*time.Millisecond)
 		if dialErr == nil {
 			_ = conn.Close()
 			ready = true
 			break
 		}
-		time.Sleep(25 * time.Millisecond)
+		time.Sleep(15 * time.Millisecond)
 	}
 
 	if !ready {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		_ = os.RemoveAll(tmpDir)
-		return "", fmt.Errorf("memoryguard: timed out waiting for socket at %s", sockPath)
+		stopDaemon(h)
+		return "", nil, fmt.Errorf("memoryguard: timed out waiting for socket at %s", sockPath)
 	}
 
-	r.sockPath = sockPath
-	r.proc = cmd
-	r.tempDir = tmpDir
-	return sockPath, nil
+	r.daemon = h
+	return sockPath, h, nil
+}
+
+func (r *realRunner) resolveServeStoreArgsLocked(binPath, mgDir string) ([]string, bool) {
+	spec, ok := r.flagCache[binPath]
+	if !ok {
+		spec = discoverStoreFlag(binPath)
+		r.flagCache[binPath] = spec
+	}
+	if spec.flagName == "" {
+		return nil, false
+	}
+	target := filepath.Join(mgDir, "state")
+	if spec.isDir {
+		target = mgDir
+	}
+	return []string{"--" + spec.flagName, target}, true
+}
+
+func discoverStoreFlag(binPath string) cachedStoreFlag {
+	header, err := readBinaryHeader(binPath)
+	if err == nil && bytes.HasPrefix(header, []byte("#!")) {
+		switch {
+		case bytes.Contains(header, []byte("--data-dir")):
+			return cachedStoreFlag{flagName: "data-dir", isDir: true}
+		case bytes.Contains(header, []byte("--store-path")):
+			return cachedStoreFlag{flagName: "store-path", isDir: false}
+		case bytes.Contains(header, []byte("--store")):
+			return cachedStoreFlag{flagName: "store", isDir: false}
+		case bytes.Contains(header, []byte("--db")):
+			return cachedStoreFlag{flagName: "db", isDir: false}
+		case bytes.Contains(header, []byte("--dir")):
+			return cachedStoreFlag{flagName: "dir", isDir: true}
+		default:
+			return cachedStoreFlag{}
+		}
+	}
+
+	helpText := probeServeHelp(binPath)
+	if helpText == "" {
+		return cachedStoreFlag{}
+	}
+	candidates := []struct {
+		name       string
+		defaultDir bool
+	}{
+		{name: "data-dir", defaultDir: true},
+		{name: "store-path", defaultDir: false},
+		{name: "store", defaultDir: false},
+		{name: "db", defaultDir: false},
+		{name: "dir", defaultDir: true},
+		{name: "state-file", defaultDir: false},
+		{name: "state", defaultDir: false},
+		{name: "journal", defaultDir: false},
+	}
+	for _, c := range candidates {
+		if helpDefinesFlag(helpText, c.name) {
+			isDir := c.defaultDir || helpFlagMentionsDir(helpText, c.name)
+			return cachedStoreFlag{flagName: c.name, isDir: isDir}
+		}
+	}
+	return cachedStoreFlag{}
+}
+
+func readBinaryHeader(binPath string) ([]byte, error) {
+	f, err := os.Open(binPath) //nolint:gosec
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return io.ReadAll(io.LimitReader(f, 64*1024))
+}
+
+func probeServeHelp(binPath string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, binPath, "serve", "-h") //nolint:gosec
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	var out lockedBuffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Start(); err != nil {
+		return ""
+	}
+	pid := cmd.Process.Pid
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		<-done
+	}
+	return out.String()
+}
+
+func helpDefinesFlag(helpText, name string) bool {
+	for _, token := range strings.Fields(helpText) {
+		trimmed := strings.TrimLeft(token, "[(")
+		trimmed = strings.TrimRight(trimmed, "])=,.;:")
+		if idx := strings.IndexByte(trimmed, '='); idx >= 0 {
+			trimmed = trimmed[:idx]
+		}
+		if trimmed == "-"+name || trimmed == "--"+name {
+			return true
+		}
+	}
+	return false
+}
+
+func helpFlagMentionsDir(helpText, name string) bool {
+	lines := strings.Split(helpText, "\n")
+	for i, line := range lines {
+		if helpDefinesFlag(line, name) {
+			desc := strings.ToLower(line)
+			if i+1 < len(lines) {
+				desc += " " + strings.ToLower(lines[i+1])
+			}
+			if (strings.Contains(desc, "directory") || strings.Contains(desc, " dir")) && !strings.Contains(desc, "file") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func dirHasEntries(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	return len(entries) > 0
 }
 
 func (r *realRunner) Close() error {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.proc != nil && r.proc.Process != nil {
-		_ = r.proc.Process.Kill()
-		_ = r.proc.Wait()
-		r.proc = nil
-	}
-	if r.tempDir != "" {
-		_ = os.RemoveAll(r.tempDir)
-		r.tempDir = ""
-	}
-	r.sockPath = ""
+	h := r.daemon
+	r.daemon = nil
+	r.mu.Unlock()
+	runtime.SetFinalizer(r, nil)
+	stopDaemon(h)
 	return nil
 }
 
-func dialUnixSocket(sockPath string, reqJSON []byte) ([]byte, error) {
-	conn, err := net.DialTimeout("unix", sockPath, 5*time.Second)
+func dialUnixSocket(sockPath string, reqJSON []byte, timeout time.Duration) ([]byte, error) {
+	if timeout <= 0 {
+		timeout = DefaultSocketTimeout
+	}
+	dialTimeout := timeout
+	if dialTimeout > 5*time.Second {
+		dialTimeout = 5 * time.Second
+	}
+	deadline := time.Now().Add(timeout)
+
+	conn, err := net.DialTimeout("unix", sockPath, dialTimeout)
 	if err != nil {
 		return nil, fmt.Errorf("memoryguard: dial unix socket %s: %w", sockPath, err)
 	}
 	defer func() { _ = conn.Close() }()
+
+	if err := conn.SetDeadline(deadline); err != nil {
+		return nil, fmt.Errorf("memoryguard: set unix socket deadline: %w", err)
+	}
 
 	payload := reqJSON
 	if !bytes.HasSuffix(payload, []byte("\n")) {
@@ -232,7 +555,8 @@ func dialUnixSocket(sockPath string, reqJSON []byte) ([]byte, error) {
 }
 
 // Client is a thin adapter for the memory-guard binary's JSON IPC contract.
-// The zero value is not usable; construct it with NewClient or NewClientWithRunner.
+// The zero value is not usable; construct it with NewClient, NewClientWithStoreDir,
+// or NewClientWithRunner.
 type Client struct {
 	binPath string
 	runner  ExecRunner
@@ -245,6 +569,14 @@ func NewClient(binPath string) *Client {
 	return &Client{binPath: binPath, runner: newRealRunner()}
 }
 
+// NewClientWithStoreDir constructs a Client configured to pass a persistent store
+// directory to any managed memory-guard serve daemon it spawns.
+func NewClientWithStoreDir(binPath, storeDir string) *Client {
+	c := NewClient(binPath)
+	c.SetStoreDir(storeDir)
+	return c
+}
+
 // NewClientWithRunner constructs a Client with an injectable ExecRunner for tests.
 func NewClientWithRunner(binPath string, runner ExecRunner) *Client {
 	return &Client{binPath: binPath, runner: runner}
@@ -255,8 +587,78 @@ func (c *Client) BinPath() string {
 	return c.binPath
 }
 
+// SetStoreDir configures the persistent directory used by a managed memory-guard
+// serve daemon. It is a no-op when a custom ExecRunner is injected.
+func (c *Client) SetStoreDir(dir string) {
+	if c == nil {
+		return
+	}
+	if rr, ok := c.runner.(*realRunner); ok {
+		rr.setStoreDir(dir)
+	}
+}
+
+// WithStoreDir configures the persistent store directory and returns c.
+func (c *Client) WithStoreDir(dir string) *Client {
+	c.SetStoreDir(dir)
+	return c
+}
+
+func (c *Client) setStoreDirIfUnset(dir string) {
+	if c == nil {
+		return
+	}
+	if rr, ok := c.runner.(*realRunner); ok {
+		rr.setStoreDirIfUnset(dir)
+	}
+}
+
+// SetSocketTimeout configures the Unix-socket I/O deadline for each IPC call.
+// Values <= 0 restore DefaultSocketTimeout.
+func (c *Client) SetSocketTimeout(d time.Duration) {
+	if c == nil {
+		return
+	}
+	if rr, ok := c.runner.(*realRunner); ok {
+		rr.setSocketTimeout(d)
+	}
+}
+
+// WithSocketTimeout configures the Unix-socket I/O deadline and returns c.
+func (c *Client) WithSocketTimeout(d time.Duration) *Client {
+	c.SetSocketTimeout(d)
+	return c
+}
+
+func (c *Client) daemonSyncState() (managed bool, ephemeral bool, gen uint64, err error) {
+	if c == nil {
+		return false, false, 0, nil
+	}
+	rr, ok := c.runner.(*realRunner)
+	if !ok {
+		return false, false, 0, nil
+	}
+	if strings.HasSuffix(c.binPath, ".sock") {
+		return false, false, 0, nil
+	}
+	if fi, serr := os.Stat(c.binPath); serr == nil && (fi.Mode()&os.ModeSocket != 0) {
+		return false, false, 0, nil
+	}
+	if filepath.Base(c.binPath) != "memory-guard" && !rr.hasManagedDaemon() {
+		return false, false, 0, nil
+	}
+	_, h, err := rr.ensureDaemon(c.binPath)
+	if err != nil {
+		return false, false, 0, err
+	}
+	return true, h.ephemeral, h.gen, nil
+}
+
 // Close releases any daemon processes or resources held by the client runner.
 func (c *Client) Close() error {
+	if c == nil {
+		return nil
+	}
 	if cl, ok := c.runner.(io.Closer); ok {
 		return cl.Close()
 	}

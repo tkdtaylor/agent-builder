@@ -437,9 +437,27 @@ func assembleOrchestrate(config Config, ov assembleOverrides) (orchestrateConfig
 
 	logger := slog.New(slog.NewTextHandler(config.Stderr, nil))
 
+	var (
+		store      orchestrator.PlanStore
+		auditSink  audit.Sink
+		stopPolicy = noop
+		cleanOnce  sync.Once
+	)
+	cleanup := func() {
+		cleanOnce.Do(func() {
+			stopPolicy()
+			if closer, ok := store.(io.Closer); ok {
+				_ = closer.Close()
+			}
+			if auditSink != nil {
+				_ = auditSink.Seal()
+			}
+		})
+	}
+
 	// 2. PlanStore (ADR 049 §3 / REQ-084-04): memory-guard-backed when configured,
 	//    else in-memory + structured warning.
-	store := ov.planStore
+	store = ov.planStore
 	if store == nil {
 		s, perr := orchestrator.NewPlanStoreFromEnv(func(msg string, kv ...any) {
 			logger.Warn(msg, kv...)
@@ -450,7 +468,7 @@ func assembleOrchestrate(config Config, ov assembleOverrides) (orchestrateConfig
 		store = s
 	}
 
-	// 3. Worker transport replay caches — ONE per direction, created ONCE here.
+	// 3. Worker transport replay caches - ONE per direction, created ONCE here.
 	workItemCache := ov.workItemCache
 	if workItemCache == nil {
 		workItemCache = envelope.NewReplayCache(0)
@@ -466,6 +484,7 @@ func assembleOrchestrate(config Config, ov assembleOverrides) (orchestrateConfig
 	if planner == nil {
 		p, err := plannerFromEnv()
 		if err != nil {
+			cleanup()
 			return orchestrateConfig{}, noop, err
 		}
 		planner = p
@@ -473,10 +492,11 @@ func assembleOrchestrate(config Config, ov assembleOverrides) (orchestrateConfig
 
 	// 5. AuditSink - one sink shared between the orchestrator and the workers it
 	//    dispatches (ADR 050 §4, ADR 067). Constructed from the same env vars as the run path.
-	auditSink := ov.auditSink
+	auditSink = ov.auditSink
 	if auditSink == nil {
 		sink, err := auditSinkFromEnv()
 		if err != nil {
+			cleanup()
 			return orchestrateConfig{}, noop, err
 		}
 		auditSink = sink
@@ -484,23 +504,14 @@ func assembleOrchestrate(config Config, ov assembleOverrides) (orchestrateConfig
 
 	// 6. PolicyClient + daemon lifecycle (ADR 050 §1, fail-closed).
 	pol := ov.policyClient
-	stopPolicy := noop
 	if pol == nil {
 		client, stop, err := policyClientFromEnv(logger)
 		if err != nil {
-			if auditSink != nil {
-				_ = auditSink.Seal()
-			}
+			cleanup()
 			return orchestrateConfig{}, noop, err
 		}
 		pol = client
 		stopPolicy = stop
-	}
-	cleanup := func() {
-		stopPolicy()
-		if auditSink != nil {
-			_ = auditSink.Seal()
-		}
 	}
 
 	// 7. Base runtime.Config from env (reuses the run path's contract).

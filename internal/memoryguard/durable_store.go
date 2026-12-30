@@ -1,13 +1,22 @@
 package memoryguard
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
+	"syscall"
 )
+
+// DefaultCompactThreshold is the default number of journal mutations after which
+// DurableStore automatically compacts snapshot.json and truncates journal.jsonl.
+const DefaultCompactThreshold = 256
 
 // DurableStore is a generic, memory-guard-gated, crash-safe cross-session memory
 // store (ADR 065, task 172). Unlike MemoryGuardStore, it is durable: every write
@@ -16,7 +25,7 @@ import (
 // every read is gated through Client.ValidateRead and fails closed on denial,
 // never returning a value the guard just rejected.
 //
-// The crash-safe journal mechanics mirror internal/runstore's FileStore exactly,
+// The crash-safe journal mechanics mirror internal/runstore's FileStore,
 // reimplemented locally because internal/memoryguard must stay a stdlib-only leaf
 // (F-012) and cannot import internal/runstore.
 //
@@ -27,27 +36,34 @@ import (
 //
 // P must be JSON round-trippable.
 type DurableStore[P any] struct {
-	mu         sync.Mutex
-	client     *Client
-	identity   string
-	dir        string
-	index      map[string]durableEntry[P]
-	renameFunc func(oldpath, newpath string) error
+	mu               sync.Mutex
+	client           *Client
+	identity         string
+	dir              string
+	index            map[string]durableEntry[P]
+	renameFunc       func(oldpath, newpath string) error
+	compactThreshold int
+	journalOps       int
+	syncedDaemonGen  uint64
 }
 
 // durableEntry is the in-memory value plus the memory-guard stored_id handle
-// (needed for VerifyDelete on Delete).
+// (needed for VerifyDelete on Delete) and exact-key read token.
 type durableEntry[P any] struct {
-	Value    P      `json:"value"`
-	StoredID string `json:"stored_id,omitempty"`
+	Value     P      `json:"value"`
+	StoredID  string `json:"stored_id,omitempty"`
+	ReadToken string `json:"read_token,omitempty"`
+	Identity  string `json:"identity,omitempty"`
 }
 
 // durableLine is one journal record. Deleted marks a tombstone.
 type durableLine[P any] struct {
-	Key      string `json:"key"`
-	Value    P      `json:"value,omitempty"`
-	StoredID string `json:"stored_id,omitempty"`
-	Deleted  bool   `json:"deleted,omitempty"`
+	Key       string `json:"key"`
+	Value     P      `json:"value,omitempty"`
+	StoredID  string `json:"stored_id,omitempty"`
+	ReadToken string `json:"read_token,omitempty"`
+	Identity  string `json:"identity,omitempty"`
+	Deleted   bool   `json:"deleted,omitempty"`
 }
 
 const (
@@ -66,12 +82,16 @@ func NewDurableStore[P any](client *Client, identity, dir string) (*DurableStore
 	if err := os.MkdirAll(dir, durableDirMode); err != nil {
 		return nil, fmt.Errorf("memoryguard durable: create dir %q: %w", dir, err)
 	}
+	if client != nil {
+		client.setStoreDirIfUnset(dir)
+	}
 	s := &DurableStore[P]{
-		client:     client,
-		identity:   identity,
-		dir:        dir,
-		index:      make(map[string]durableEntry[P]),
-		renameFunc: os.Rename,
+		client:           client,
+		identity:         identity,
+		dir:              dir,
+		index:            make(map[string]durableEntry[P]),
+		renameFunc:       os.Rename,
+		compactThreshold: DefaultCompactThreshold,
 	}
 	if err := s.loadSnapshot(); err != nil {
 		return nil, err
@@ -80,6 +100,20 @@ func NewDurableStore[P any](client *Client, identity, dir string) (*DurableStore
 		return nil, err
 	}
 	return s, nil
+}
+
+// SetCompactThreshold sets the journal-operation threshold for automatic compaction.
+// Values <= 0 disable automatic compaction (manual Compact still works).
+func (s *DurableStore[P]) SetCompactThreshold(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.compactThreshold = n
+}
+
+// WithCompactThreshold configures the automatic compaction threshold and returns s.
+func (s *DurableStore[P]) WithCompactThreshold(n int) *DurableStore[P] {
+	s.SetCompactThreshold(n)
+	return s
 }
 
 func (s *DurableStore[P]) journalPath() string  { return filepath.Join(s.dir, durableJournalName) }
@@ -91,7 +125,12 @@ func (s *DurableStore[P]) apply(line durableLine[P]) {
 		delete(s.index, line.Key)
 		return
 	}
-	s.index[line.Key] = durableEntry[P]{Value: line.Value, StoredID: line.StoredID}
+	s.index[line.Key] = durableEntry[P]{
+		Value:     line.Value,
+		StoredID:  line.StoredID,
+		ReadToken: line.ReadToken,
+		Identity:  line.Identity,
+	}
 }
 
 func (s *DurableStore[P]) loadSnapshot() error {
@@ -145,6 +184,7 @@ func (s *DurableStore[P]) replayJournal() error {
 			return fmt.Errorf("memoryguard durable: parse journal %q line %d: %w (journal may be corrupted)", s.journalPath(), i+1, jsonErr)
 		}
 		s.apply(rec)
+		s.journalOps++
 	}
 	return nil
 }
@@ -174,26 +214,129 @@ func (s *DurableStore[P]) appendLine(line durableLine[P]) error {
 	return nil
 }
 
-// Put gates value through the memory-guard write-gate FIRST; on denial it returns
-// ErrWriteGateDenied (wrapped) and writes NOTHING to disk. On allow it durably
-// appends the entry and updates the in-memory index.
+func sanitizeKeyToken(key string) string {
+	var b strings.Builder
+	b.Grow(len(key))
+	for i := 0; i < len(key); i++ {
+		ch := key[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' {
+			b.WriteByte(ch)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	return b.String()
+}
+
+func newReadToken(key string) (string, error) {
+	var rnd [8]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return "", fmt.Errorf("memoryguard durable: generate read token: %w", err)
+	}
+	return "mgkey__" + sanitizeKeyToken(key) + "__" + hex.EncodeToString(rnd[:]) + "__", nil
+}
+
+// syncEphemeralDaemonLocked re-registers replayed entries only when talking to a
+// managed memory-guard serve binary that lacks persistent storage flags and wrote
+// no files to its persistent directory. Persistent daemons and stubs are untouched.
+func (s *DurableStore[P]) syncEphemeralDaemonLocked() error {
+	if s.client == nil || len(s.index) == 0 {
+		return nil
+	}
+	managed, ephemeral, gen, err := s.client.daemonSyncState()
+	if err != nil {
+		return err
+	}
+	if !managed || !ephemeral || s.syncedDaemonGen == gen {
+		if managed {
+			s.syncedDaemonGen = gen
+		}
+		return nil
+	}
+
+	keys := make([]string, 0, len(s.index))
+	for k := range s.index {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	for _, k := range keys {
+		entry := s.index[k]
+		entryJSON, merr := json.Marshal(entry.Value)
+		if merr != nil {
+			return fmt.Errorf("memoryguard durable: marshal entry %q for daemon sync: %w", k, merr)
+		}
+		token := entry.ReadToken
+		if token == "" {
+			tok, terr := newReadToken(k)
+			if terr != nil {
+				return terr
+			}
+			token = tok
+		}
+		writerID := entry.Identity
+		if writerID == "" {
+			writerID = s.identity
+		}
+		newSID, werr := s.client.ValidateWrite(token+"\n"+string(entryJSON), writerID)
+		if werr != nil {
+			return werr
+		}
+		entry.StoredID = newSID
+		entry.ReadToken = token
+		entry.Identity = writerID
+		s.index[k] = entry
+	}
+	s.syncedDaemonGen = gen
+	return nil
+}
+
+// Put gates value through the memory-guard write-gate FIRST while holding s.mu so
+// the memory-guard server ordering and the local journal/index ordering cannot
+// diverge under concurrent writes. On denial it returns ErrWriteGateDenied (wrapped)
+// and writes NOTHING to disk.
 func (s *DurableStore[P]) Put(key string, value P) error {
 	entryJSON, err := json.Marshal(value)
 	if err != nil {
 		return fmt.Errorf("memoryguard durable: serialise value for key %q: %w", key, err)
 	}
-	storedID, err := s.client.ValidateWrite(key+"\n"+string(entryJSON), s.identity)
+	readToken, err := newReadToken(key)
 	if err != nil {
-		return fmt.Errorf("memoryguard durable: write-gate for key %q: %w", key, err)
+		return err
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	line := durableLine[P]{Key: key, Value: value, StoredID: storedID}
+
+	if err := s.syncEphemeralDaemonLocked(); err != nil {
+		return fmt.Errorf("memoryguard durable: write-gate for key %q: %w", key, err)
+	}
+
+	storedID, err := s.client.ValidateWrite(readToken+"\n"+string(entryJSON), s.identity)
+	if err != nil {
+		return fmt.Errorf("memoryguard durable: write-gate for key %q: %w", key, err)
+	}
+	if managed, _, gen, derr := s.client.daemonSyncState(); derr == nil && managed && s.syncedDaemonGen == 0 {
+		s.syncedDaemonGen = gen
+	}
+
+	line := durableLine[P]{
+		Key:       key,
+		Value:     value,
+		StoredID:  storedID,
+		ReadToken: readToken,
+		Identity:  s.identity,
+	}
 	if aerr := s.appendLine(line); aerr != nil {
 		return aerr
 	}
 	s.apply(line)
+	s.journalOps++
+	if s.compactThreshold > 0 && s.journalOps >= s.compactThreshold {
+		if cerr := s.compactLocked(); cerr != nil {
+			return cerr
+		}
+	}
 	return nil
 }
 
@@ -210,59 +353,131 @@ func (s *DurableStore[P]) StoredID(key string) (string, bool) {
 	return e.StoredID, true
 }
 
-// Get gates the read through the memory-guard read-gate. A key that was never
-// written returns (zero, false, nil) WITHOUT a gate call. A present key is gated:
-// on ErrReadGateDenied it returns (zero, false, wrapped err), NEVER the cached
-// value; on allow it returns the durably-stored value.
+// Get gates the read through the memory-guard read-gate using the entry's exact
+// scoped read token. A key that was never written returns (zero, false, nil)
+// WITHOUT a gate call. A present key is gated: on ErrReadGateDenied it returns
+// (zero, false, wrapped err), NEVER the cached value; on allow it honors any
+// redacted JSON content returned by memory-guard.
 func (s *DurableStore[P]) Get(key string) (P, bool, error) {
+	var zero P
+
 	s.mu.Lock()
+	_, ok := s.index[key]
+	if !ok {
+		s.mu.Unlock()
+		return zero, false, nil
+	}
+	if err := s.syncEphemeralDaemonLocked(); err != nil {
+		s.mu.Unlock()
+		return zero, false, fmt.Errorf("memoryguard durable: read-gate for key %q: %w", key, err)
+	}
 	entry, ok := s.index[key]
 	s.mu.Unlock()
 
-	var zero P
 	if !ok {
 		return zero, false, nil
 	}
-	if _, _, err := s.client.ValidateRead(key, s.identity); err != nil {
+
+	query := entry.ReadToken
+	if query == "" {
+		query = key
+	}
+	contentRedacted, _, err := s.client.ValidateRead(query, s.identity)
+	if err != nil {
 		return zero, false, fmt.Errorf("memoryguard durable: read-gate for key %q: %w", key, err)
 	}
-	return entry.Value, true, nil
+
+	val, rerr := resolveReadValue(entry.ReadToken, entry.Value, contentRedacted)
+	if rerr != nil {
+		return zero, false, fmt.Errorf("memoryguard durable: read-gate for key %q: %w", key, rerr)
+	}
+	return val, true, nil
 }
 
-// Delete calls VerifyDelete on the entry's stored_id and durably removes the entry
-// (a tombstone) regardless of the tamper signal, mirroring MemoryGuardStore.Delete:
-// the in-process index always drops the entry (tampered state is unusable), and the
-// tamper error (if any) is returned.
+func resolveReadValue[P any](readToken string, cached P, contentRedacted string) (P, error) {
+	var zero P
+	if contentRedacted == "" || contentRedacted == "ok" {
+		return cached, nil
+	}
+	if strings.Contains(contentRedacted, "mgkey__") {
+		if readToken == "" {
+			return zero, fmt.Errorf("%w: unexpected scoped read response", ErrReadGateDenied)
+		}
+		prefix := readToken + "\n"
+		idx := strings.LastIndex(contentRedacted, prefix)
+		if idx < 0 {
+			return zero, fmt.Errorf("%w: key token mismatch in read response", ErrReadGateDenied)
+		}
+		payload := contentRedacted[idx+len(prefix):]
+		if next := strings.Index(payload, "\nmgkey__"); next >= 0 {
+			payload = payload[:next]
+		}
+		var redacted P
+		if err := json.Unmarshal([]byte(strings.TrimSpace(payload)), &redacted); err != nil {
+			return zero, fmt.Errorf("%w: invalid redacted payload: %v", ErrReadGateDenied, err)
+		}
+		return redacted, nil
+	}
+	var redacted P
+	if err := json.Unmarshal([]byte(contentRedacted), &redacted); err == nil {
+		return redacted, nil
+	}
+	return cached, nil
+}
+
+// Delete calls VerifyDelete on the entry's stored_id BEFORE erasing StoredID on
+// transient transport errors, so a retried Delete after a socket recovery still
+// verifies the original StoredID. On clean confirmation or genuine tamper
+// (ErrTamperDetected), the entry is durably tombstoned and evicted from memory.
 func (s *DurableStore[P]) Delete(key string) error {
 	s.mu.Lock()
-	entry, ok := s.index[key]
-	if ok {
-		// Durably tombstone and drop from the index before returning, regardless of
-		// the tamper outcome below.
-		if aerr := s.appendLine(durableLine[P]{Key: key, Deleted: true}); aerr != nil {
-			s.mu.Unlock()
-			return aerr
-		}
-		delete(s.index, key)
-	}
-	s.mu.Unlock()
+	defer s.mu.Unlock()
 
+	entry, ok := s.index[key]
 	if !ok {
 		return nil
 	}
-	if err := s.client.VerifyDelete(entry.StoredID); err != nil {
+	if err := s.syncEphemeralDaemonLocked(); err != nil {
 		return fmt.Errorf("memoryguard durable: delete-verify for key %q: %w", key, err)
+	}
+	entry = s.index[key]
+
+	verifyErr := s.client.VerifyDelete(entry.StoredID)
+	if verifyErr != nil && !errors.Is(verifyErr, ErrTamperDetected) {
+		return fmt.Errorf("memoryguard durable: delete-verify for key %q: %w", key, verifyErr)
+	}
+
+	if aerr := s.appendLine(durableLine[P]{Key: key, Deleted: true}); aerr != nil {
+		if verifyErr != nil {
+			return fmt.Errorf("memoryguard durable: delete-verify for key %q: %w", key, verifyErr)
+		}
+		return aerr
+	}
+	delete(s.index, key)
+	s.journalOps++
+	if s.compactThreshold > 0 && s.journalOps >= s.compactThreshold {
+		if cerr := s.compactLocked(); cerr != nil && verifyErr == nil {
+			return cerr
+		}
+	}
+
+	if verifyErr != nil {
+		return fmt.Errorf("memoryguard durable: delete-verify for key %q: %w", key, verifyErr)
 	}
 	return nil
 }
 
 // Compact atomically snapshots the current index to snapshot.json (temp + fsync +
-// rename) and truncates the journal, mirroring runstore.FileStore.Compact. On any
-// error before the rename, the prior snapshot/journal are left untouched.
+// rename + parent-dir fsync) and truncates the journal, mirroring
+// runstore.FileStore.Compact. On any error before the rename, the prior
+// snapshot/journal are left untouched.
 func (s *DurableStore[P]) Compact() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.compactLocked()
+}
 
+func (s *DurableStore[P]) compactLocked() error {
 	data, err := json.MarshalIndent(s.index, "", "  ")
 	if err != nil {
 		return fmt.Errorf("memoryguard durable: marshal snapshot: %w", err)
@@ -290,16 +505,33 @@ func (s *DurableStore[P]) Compact() error {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("memoryguard durable: rename snapshot into place: %w", rerr)
 	}
+	if derr := syncDurableDir(s.dir); derr != nil {
+		return fmt.Errorf("memoryguard durable: fsync dir %q after rename: %w", s.dir, derr)
+	}
 	if terr := os.Truncate(s.journalPath(), 0); terr != nil && !os.IsNotExist(terr) {
 		return fmt.Errorf("memoryguard durable: truncate journal after compact: %w", terr)
 	}
+	s.journalOps = 0
 	return nil
+}
+
+func syncDurableDir(dir string) error {
+	df, err := os.Open(dir) //nolint:gosec
+	if err != nil {
+		return err
+	}
+	syncErr := df.Sync()
+	closeErr := df.Close()
+	if syncErr != nil && !errors.Is(syncErr, syscall.EINVAL) {
+		return syncErr
+	}
+	return closeErr
 }
 
 // Close closes the underlying client if it implements io.Closer.
 func (s *DurableStore[P]) Close() error {
-	if s.client != nil {
-		return s.client.Close()
+	if s == nil || s.client == nil {
+		return nil
 	}
-	return nil
+	return s.client.Close()
 }
