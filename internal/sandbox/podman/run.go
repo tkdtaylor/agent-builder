@@ -36,16 +36,68 @@ var _ sandbox.Runner = (*Runner)(nil)
 // New constructs a podman-backed Runner with the standard launcher path.
 func New() *Runner {
 	return &Runner{
-		launcherPath: launcherPath,
+		launcherPath: resolveLauncherPath(launcherPath),
 	}
 }
 
 // NewWithLauncher constructs a podman-backed Runner with a custom launcher path.
-// Used primarily for testing with a fake launcher.
+// Relative paths are resolved against the process working directory so running
+// with cmd.Dir set to an external target worktree never fails with ENOENT.
 func NewWithLauncher(path string) *Runner {
 	return &Runner{
-		launcherPath: path,
+		launcherPath: resolveLauncherPath(path),
 	}
+}
+
+func resolveLauncherPath(path string) string {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" || filepath.IsAbs(trimmed) {
+		return trimmed
+	}
+	if abs, err := filepath.Abs(trimmed); err == nil {
+		if strings.ContainsRune(trimmed, filepath.Separator) {
+			if _, statErr := os.Stat(abs); statErr == nil {
+				return abs
+			}
+			if filepath.Clean(trimmed) == filepath.Clean(launcherPath) {
+				if repoLauncher := findRepoLauncher(trimmed); repoLauncher != "" {
+					return repoLauncher
+				}
+			}
+			return abs
+		}
+		if _, statErr := os.Stat(abs); statErr == nil {
+			return abs
+		}
+		if lp, lpErr := exec.LookPath(trimmed); lpErr == nil {
+			if lpAbs, absErr := filepath.Abs(lp); absErr == nil {
+				return lpAbs
+			}
+			return lp
+		}
+		return abs
+	}
+	return trimmed
+}
+
+func findRepoLauncher(rel string) string {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	dir := cwd
+	for i := 0; i < 10; i++ {
+		candidate := filepath.Join(dir, rel)
+		if info, statErr := os.Stat(candidate); statErr == nil && !info.IsDir() {
+			return candidate
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return ""
 }
 
 // Run executes req.Command through the execution-box launcher.
@@ -59,28 +111,21 @@ func (r *Runner) Run(req sandbox.Request) (sandbox.Result, int, error) {
 		return sandbox.Result{}, 0, err
 	}
 
-	// Create a temporary egress allowlist file if needed.
-	var allowlistPath string
-	if len(req.Limits.EgressAllowlist) > 0 {
-		tempFile, err := createEgressAllowlist(req.Limits.EgressAllowlist)
-		if err != nil {
-			return sandbox.Result{}, 0, err
-		}
-		allowlistPath = tempFile
-		defer func() {
-			_ = os.Remove(allowlistPath)
-		}()
+	// Always write an explicit temporary egress allowlist file so an empty
+	// EgressAllowlist enforces total egress deny rather than falling back to
+	// run.sh's default allowlist file.
+	allowlistPath, err := createEgressAllowlist(req.Limits.EgressAllowlist)
+	if err != nil {
+		return sandbox.Result{}, 0, err
 	}
+	defer func() {
+		_ = os.Remove(allowlistPath)
+	}()
 
 	// Build the launcher invocation.
-	args := []string{}
-
-	// Add --worktree flag.
-	args = append(args, "--worktree", worktree)
-
-	// Add --egress-allowlist flag if provided.
-	if allowlistPath != "" {
-		args = append(args, "--egress-allowlist", allowlistPath)
+	args := []string{
+		"--worktree", worktree,
+		"--egress-allowlist", allowlistPath,
 	}
 
 	// Add resource limit environment variables.
@@ -107,26 +152,45 @@ func (r *Runner) Run(req sandbox.Request) (sandbox.Result, int, error) {
 	}
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, r.launcherPath, args...)
+	launcher := resolveLauncherPath(r.launcherPath)
+	cmd := exec.CommandContext(ctx, launcher, args...)
 	cmd.Dir = worktree
 	cmd.Env = env
 
-	// Set up process group so we can kill the entire group on context deadline.
-	// This ensures child processes (e.g., sleep) are killed when the context is cancelled.
+	// Place the launcher in its own process group so signals reach both the
+	// launcher shell and its child processes.
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Setpgid: true,
 	}
 
-	// Configure the process to be killed as a group when the context is cancelled.
+	// Send SIGTERM to the launcher process group on timeout without reading
+	// cmd.ProcessState (which races cmd.Wait), then escalate to SIGKILL only
+	// if the launcher's EXIT trap hangs past the grace window.
+	grace := 2 * time.Second
+	if req.Limits.WallClockTimeout > 0 && req.Limits.WallClockTimeout < 2*time.Second {
+		grace = 500 * time.Millisecond
+	}
+	runDone := make(chan struct{})
+	cmd.WaitDelay = grace
 	cmd.Cancel = func() error {
-		if cmd.ProcessState != nil && cmd.ProcessState.Exited() {
+		if cmd.Process == nil {
 			return nil
 		}
-		if cmd.Process != nil {
-			// Kill the entire process group (negative PID).
-			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		pid := cmd.Process.Pid
+		go func() {
+			timer := time.NewTimer(grace)
+			defer timer.Stop()
+			select {
+			case <-runDone:
+			case <-timer.C:
+				_ = syscall.Kill(-pid, syscall.SIGKILL)
+			}
+		}()
+		killErr := syscall.Kill(-pid, syscall.SIGTERM)
+		if errors.Is(killErr, syscall.ESRCH) {
+			return os.ErrProcessDone
 		}
-		return nil
+		return killErr
 	}
 
 	var stdout bytes.Buffer
@@ -136,6 +200,10 @@ func (r *Runner) Run(req sandbox.Request) (sandbox.Result, int, error) {
 
 	start := time.Now()
 	err = cmd.Run()
+	if ctx.Err() != nil && cmd.Process != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	close(runDone)
 	duration := time.Since(start)
 
 	result := sandbox.Result{
@@ -155,7 +223,7 @@ func (r *Runner) Run(req sandbox.Request) (sandbox.Result, int, error) {
 	if errors.As(err, &exitErr) {
 		return result, exitErr.ExitCode(), nil
 	}
-	return result, 0, fmt.Errorf("podman: invoke %s: %w", r.launcherPath, err)
+	return result, 0, fmt.Errorf("podman: invoke %s: %w", launcher, err)
 }
 
 func validateWorktree(worktree string) (string, error) {
@@ -177,8 +245,16 @@ func validateWorktree(worktree string) (string, error) {
 }
 
 // createEgressAllowlist creates a temporary file containing the egress allowlist entries.
-// Each entry is formatted as "host:port # justification comment".
+// Each non-empty entry is formatted as "host:port # justification comment".
+// When entries is empty, an empty file is written so run.sh enforces total deny.
+// Entries containing '\n' or '\r' are rejected to prevent line injection.
 func createEgressAllowlist(entries []string) (string, error) {
+	for _, entry := range entries {
+		if strings.ContainsAny(entry, "\n\r") {
+			return "", fmt.Errorf("podman: invalid egress allowlist entry containing newline: %q", entry)
+		}
+	}
+
 	tempFile, err := os.CreateTemp("", "agent-builder-egress-*.allowlist")
 	if err != nil {
 		return "", fmt.Errorf("podman: create allowlist temp file: %w", err)
@@ -188,11 +264,13 @@ func createEgressAllowlist(entries []string) (string, error) {
 	}()
 
 	for _, entry := range entries {
-		// Each allowlist entry must be in "host:port # comment" format.
-		// If the entry is just "host:port", add a default comment.
-		line := entry
-		if !strings.Contains(entry, "#") {
-			line = entry + " # agent-builder egress allowlist entry"
+		trimmed := strings.TrimSpace(entry)
+		if trimmed == "" {
+			continue
+		}
+		line := trimmed
+		if !strings.Contains(line, "#") {
+			line = line + " # agent-builder egress allowlist entry"
 		}
 		if _, err := tempFile.WriteString(line + "\n"); err != nil {
 			_ = os.Remove(tempFile.Name())

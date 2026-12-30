@@ -21,39 +21,84 @@ need nft
 [ -f "$allowlist" ] || fail "resolved allowlist missing: $allowlist"
 mkdir -p "$state_dir"
 
+cr="$(printf '\r')"
+elements=""
+set -f
+while IFS= read -r raw_line || [ -n "$raw_line" ]; do
+    case "$raw_line" in
+        *"$cr"*)
+            set +f
+            fail "resolved allowlist contains carriage return"
+            ;;
+    esac
+    # shellcheck disable=SC2086
+    set -- $raw_line
+    [ "$#" -eq 0 ] && continue
+    if [ "$#" -ne 3 ]; then
+        set +f
+        fail "resolved allowlist row must contain host, port, and IP"
+    fi
+    host="$1"
+    port="$2"
+    ip="$3"
+    case "$host" in
+        *[!A-Za-z0-9.-]*)
+            set +f
+            fail "resolved allowlist row has invalid hostname: $host"
+            ;;
+    esac
+    case "$port" in
+        ''|*[!0-9]*)
+            set +f
+            fail "resolved allowlist row has invalid port: $port"
+            ;;
+    esac
+    if [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+        set +f
+        fail "resolved allowlist row port out of range: $port"
+    fi
+    case "$ip" in
+        *:*)
+            set +f
+            fail "IPv6 is fail-closed in the bootstrap egress filter: $ip"
+            ;;
+        *[!0-9.]*)
+            set +f
+            fail "resolved allowlist row has invalid IPv4 address: $ip"
+            ;;
+        *.*.*.*) ;;
+        *)
+            set +f
+            fail "resolved allowlist row has invalid IPv4 address: $ip"
+            ;;
+    esac
+    if [ -z "$elements" ]; then
+        elements="$ip . $port"
+    else
+        elements="$elements, $ip . $port"
+    fi
+done < "$allowlist"
+set +f
+
 {
     # Declare empty table first so flush targets an existing table (idempotent on fresh netns)
     printf 'table inet agent_builder_egress { }\n'
     printf 'flush table inet agent_builder_egress\n'
     printf 'table inet agent_builder_egress {\n'
-    printf '  set allowed_tcp4 {\n'
-    printf '    type ipv4_addr . inet_service\n'
-    printf '    flags interval\n'
-    printf '    elements = { '
-    first=true
-    while read -r host port ip; do
-        [ -n "${host:-}" ] || continue
-        [ -n "${port:-}" ] || fail "resolved allowlist row missing port"
-        [ -n "${ip:-}" ] || fail "resolved allowlist row missing IP"
-        case "$ip" in
-            *:*) fail "IPv6 is fail-closed in the bootstrap egress filter: $ip" ;;
-            *.*.*.*) ;;
-            *) fail "resolved allowlist row has invalid IPv4 address: $ip" ;;
-        esac
-        if [ "$first" = true ]; then
-            first=false
-        else
-            printf ', '
-        fi
-        printf '%s . %s' "$ip" "$port"
-    done < "$allowlist"
-    printf ' }\n'
-    printf '  }\n'
+    if [ -n "$elements" ]; then
+        printf '  set allowed_tcp4 {\n'
+        printf '    type ipv4_addr . inet_service\n'
+        printf '    flags interval\n'
+        printf '    elements = { %s }\n' "$elements"
+        printf '  }\n'
+    fi
     printf '  chain output {\n'
     printf '    type filter hook output priority 0; policy drop;\n'
     printf '    oifname "lo" accept\n'
     printf '    ct state established,related accept\n'
-    printf '    ip daddr . tcp dport @allowed_tcp4 accept\n'
+    if [ -n "$elements" ]; then
+        printf '    ip daddr . tcp dport @allowed_tcp4 accept\n'
+    fi
     printf '    reject\n'
     printf '  }\n'
     printf '}\n'

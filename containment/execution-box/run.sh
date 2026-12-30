@@ -149,6 +149,23 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
+validate_mount_path() {
+    local path_val="$1"
+    local label="$2"
+
+    case "$path_val" in
+        *,*)
+            die "$label path must not contain ',' (invalid for Podman --mount): $path_val"
+            ;;
+        *$'\n'*|*$'\r'*)
+            die "$label path must not contain newline characters: $path_val"
+            ;;
+    esac
+}
+
+validate_mount_path "$worktree" "worktree"
+validate_mount_path "$gate_tools" "Gate toolchain"
+
 default_runtime_for_workload() {
     case "$1" in
         agent)
@@ -204,8 +221,10 @@ required_mounted_gate_tools() {
 }
 
 resolve_gate_tools() {
+    validate_mount_path "$gate_tools" "Gate toolchain"
     [ -d "$gate_tools" ] || die "Gate toolchain directory does not exist: $gate_tools"
     gate_tools="$(cd "$gate_tools" && pwd)"
+    validate_mount_path "$gate_tools" "Gate toolchain"
 
     local tool
     while read -r tool; do
@@ -321,7 +340,7 @@ validate_host_port() {
     local host port
 
     case "$value" in
-        *://*|*/*|*\\*|*\**|*/*|*%*|*' '*|*$'\t'*)
+        *://*|*/*|*\\*|*\**|*/*|*%*|*' '*|*$'\t'*|*$'\n'*|*$'\r'*)
             die "$label must be plain host:port, got: $value"
             ;;
         *:*)
@@ -387,6 +406,11 @@ parse_allowlist() {
 
     while IFS= read -r raw_line || [ -n "$raw_line" ]; do
         line_no=$((line_no + 1))
+        case "$raw_line" in
+            *$'\r'*|*$'\n'*)
+                die "malformed egress allowlist entry at $source_file:$line_no: newline or carriage return not allowed"
+                ;;
+        esac
         line="$(trim "${raw_line%%#*}")"
         [ -z "$line" ] && continue
         case "$raw_line" in
@@ -460,6 +484,11 @@ if [ "$probe" = true ] && [ "$egress_probe" = true ]; then
     die '--probe and --egress-probe are mutually exclusive'
 fi
 
+validate_mount_path "$worktree" "worktree"
+[ -d "$worktree" ] || die "worktree does not exist: $worktree"
+worktree="$(cd "$worktree" && pwd)"
+validate_mount_path "$worktree" "worktree"
+
 resolve_gate_tools
 
 if [ "$(id -u)" -eq 0 ]; then
@@ -469,9 +498,6 @@ fi
 command -v podman >/dev/null 2>&1 || die 'podman unavailable on PATH'
 podman info >/dev/null 2>&1 || die 'podman info failed; rootless Podman is unavailable for this user'
 validate_runtime_available "$runtime"
-
-[ -d "$worktree" ] || die "worktree does not exist: $worktree"
-worktree="$(cd "$worktree" && pwd)"
 
 cpus="${EXEC_BOX_CPUS:-2}"
 memory="${EXEC_BOX_MEMORY:-2g}"
@@ -581,10 +607,11 @@ if [ "$probe" = true ]; then
 fi
 
 egress_state="$(mktemp -d)"
+validate_mount_path "$egress_state" "egress-state"
 # Under --userns=keep-id, sidecar root maps to a host subuid (e.g., 100000) that
 # cannot write a host-owned 0700 dir. Make world-writable so the mapped sidecar can
 # write ready/fail markers; host and workload read via other-read perms. The egress-state
-# dir is a per-run secret-free mktemp, rm -rf'd on exit — see ADR 029.
+# dir is a per-run secret-free mktemp, rm -rf'd on exit (see ADR 029).
 chmod 0777 "$egress_state"
 resolved_allowlist="$egress_state/resolved-egress.allowlist"
 add_hosts_file="$egress_state/add-hosts"
@@ -625,7 +652,7 @@ podman pod create \
     --label agent-builder.profile=execution-box \
     --label agent-builder.egress=default-deny \
     --userns=keep-id \
-    "${pod_add_host_args[@]}" >/dev/null \
+    ${pod_add_host_args[@]+"${pod_add_host_args[@]}"} >/dev/null \
     || die "podman pod create failed: egress pod did not start (exit $?)"
 
 podman run -d \
@@ -735,8 +762,13 @@ if [ "$#" -eq 0 ]; then
     set -- /bin/sh
 fi
 
+tty_args=(-i)
+if [ -t 0 ]; then
+    tty_args=(-i -t)
+fi
+
 _workload_rc=0
-podman run --rm -it "${workload_args[@]}" "$image" "$@" || _workload_rc=$?
+podman run --rm "${tty_args[@]}" "${workload_args[@]}" "$image" "$@" || _workload_rc=$?
 if [ "$_workload_rc" -eq 125 ]; then
     die "podman run failed: container did not start (exit 125)"
 fi

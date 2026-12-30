@@ -584,7 +584,7 @@ func TestRenderCommandTranslation(t *testing.T) {
 		{
 			name:     "direct go build (no -c)",
 			cmd:      []string{"go", "build", "./..."},
-			expected: "go build ./...",
+			expected: "'go' 'build' './...'",
 		},
 		{
 			name:     "-c with dollar sign",
@@ -599,7 +599,7 @@ func TestRenderCommandTranslation(t *testing.T) {
 		{
 			name:     "-c with no script arg",
 			cmd:      []string{"-c"},
-			expected: "-c",
+			expected: "'-c'",
 		},
 	}
 

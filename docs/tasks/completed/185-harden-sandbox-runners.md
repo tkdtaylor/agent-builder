@@ -2,7 +2,7 @@
 
 **Project:** agent-builder
 **Created:** 2026-12-30
-**Status:** ready
+**Status:** completed
 **Model tier:** balanced
 
 ## Goal
@@ -51,10 +51,10 @@ Auditing the containment backends uncovered six concrete defects:
 
 ## Acceptance criteria
 
-- [ ] [REQ-185-01] TC-185-01/02/03: `execsandbox` quotes all metacharacters, preserves `sh -c` positional args, ceiling-rounds positive sub-unit limits, and kills hung block subprocesses on timeout.
-- [ ] [REQ-185-02] TC-185-04/05: `podman.Runner` runs from external target worktrees and passes 20 `-race` timeout iterations while executing the launcher `EXIT` trap.
-- [ ] [REQ-185-03] TC-185-06/07: `run.sh` works headlessly without `-t`, rejects comma mount paths, and enforces total deny on empty `EgressAllowlist`.
-- [ ] [REQ-185-04] TC-185-08: `go test -race -count=1 ./internal/sandbox/... && make check` passes.
+- [x] [REQ-185-01] TC-185-01/02/03: `execsandbox` quotes all metacharacters, preserves `sh -c` positional args, ceiling-rounds positive sub-unit limits, and kills hung block subprocesses on timeout.
+- [x] [REQ-185-02] TC-185-04/05: `podman.Runner` runs from external target worktrees and passes 20 `-race` timeout iterations while executing the launcher `EXIT` trap.
+- [x] [REQ-185-03] TC-185-06/07: `run.sh` works headlessly without `-t`, rejects comma mount paths, and enforces total deny on empty `EgressAllowlist`.
+- [x] [REQ-185-04] TC-185-08: `go test -race -count=1 ./internal/sandbox/... && make check` passes.
 
 ## Verification plan
 
