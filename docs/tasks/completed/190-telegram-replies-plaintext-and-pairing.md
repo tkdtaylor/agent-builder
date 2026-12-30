@@ -2,7 +2,7 @@
 
 **Project:** agent-builder
 **Created:** 2026-12-30
-**Status:** ready
+**Status:** completed
 **Model tier:** deep
 
 ## Goal
@@ -29,7 +29,7 @@ Wire Telegram outbound reporting ahead of `Orchestrator` construction, support k
 ## Readiness gate
 
 - [x] Test spec `docs/tasks/test-specs/190-telegram-replies-plaintext-and-pairing-test-spec.md` exists
-- [ ] Task 189 merged
+- [x] Task 189 merged
 
 ## Implementation outline
 
@@ -47,11 +47,11 @@ Wire Telegram outbound reporting ahead of `Orchestrator` construction, support k
 
 ## Acceptance criteria
 
-- [ ] [REQ-190-01] TC-190-01: Live `assembleOrchestrate` sends clarifications, approval prompts, answers, and `PlanResult` summaries to Telegram `/sendMessage`.
-- [ ] [REQ-190-02] TC-190-02/03: Plaintext modes start without crypto keys, chunk >4096-char replies to the sender's `chat_id`, and cache outbound bot `message_id`s per `(chatID, msgID)`.
-- [ ] [REQ-190-03] TC-190-04: `ModePairing` uses `pair approve <userID>` and never adds numeric task approvals (`approve 183`) to `approved_store.json`.
-- [ ] [REQ-190-04] TC-190-05/06: `botToken` never leaks in logs/errors/stderr, `getUpdates` aborts promptly on `ctx` cancel, and user messages invoke `armor check input`.
-- [ ] [REQ-190-05] TC-190-07: `-race` suite and `make check` pass.
+- [x] [REQ-190-01] TC-190-01: Live `assembleOrchestrate` sends clarifications, approval prompts, answers, and `PlanResult` summaries to Telegram `/sendMessage`.
+- [x] [REQ-190-02] TC-190-02/03: Plaintext modes start without crypto keys, chunk >4096-char replies to the sender's `chat_id`, and cache outbound bot `message_id`s per `(chatID, msgID)`.
+- [x] [REQ-190-03] TC-190-04: `ModePairing` uses `pair approve <userID>` and never adds numeric task approvals (`approve 183`) to `approved_store.json`.
+- [x] [REQ-190-04] TC-190-05/06: `botToken` never leaks in logs/errors/stderr, `getUpdates` aborts promptly on `ctx` cancel, and user messages invoke `armor check input`.
+- [x] [REQ-190-05] TC-190-07: `-race` suite and `make check` pass.
 
 ## Verification plan
 

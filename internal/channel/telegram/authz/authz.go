@@ -201,6 +201,10 @@ func (s *Store) Persist() error {
 		_ = tmp.Close()
 		return fmt.Errorf("telegram authz: writing temp store file: %w", err)
 	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("telegram authz: syncing temp store file: %w", err)
+	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("telegram authz: closing temp store file: %w", err)
 	}
@@ -210,6 +214,10 @@ func (s *Store) Persist() error {
 	// Guarantee 0600 on the final path regardless of umask on the rename target.
 	if err := os.Chmod(s.path, 0o600); err != nil {
 		return fmt.Errorf("telegram authz: chmod store file %q: %w", s.path, err)
+	}
+	if dirFile, err := os.Open(dir); err == nil {
+		_ = dirFile.Sync()
+		_ = dirFile.Close()
 	}
 	return nil
 }

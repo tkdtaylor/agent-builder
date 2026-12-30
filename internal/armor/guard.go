@@ -187,9 +187,10 @@ func parseResponse(data []byte) (Response, error) {
 
 // Config configures an armor Guard.
 type Config struct {
-	Runner  Runner
-	Command []string
-	Timeout time.Duration
+	Runner         Runner
+	Command        []string
+	SubcommandMode bool
+	Timeout        time.Duration
 }
 
 // Guard adapts external armor results to ingestion.Decision.
@@ -202,7 +203,10 @@ type Guard struct {
 func NewGuard(config Config) Guard {
 	runner := config.Runner
 	if runner == nil {
-		runner = ProcessRunner{Command: append([]string(nil), config.Command...)}
+		runner = ProcessRunner{
+			Command:        append([]string(nil), config.Command...),
+			SubcommandMode: config.SubcommandMode,
+		}
 	}
 	return Guard{runner: runner, timeout: config.Timeout}
 }

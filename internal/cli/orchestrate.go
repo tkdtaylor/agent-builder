@@ -521,20 +521,40 @@ func assembleOrchestrate(config Config, ov assembleOverrides) (orchestrateConfig
 		return orchestrateConfig{}, noop, fmt.Errorf("orchestrate: build base config: %w", err)
 	}
 
-	// 8. Reporter — assembled BEFORE the dispatch seam (step 9) so the transport
-	//    dispatch closure can report the worker's real outcome to the operator (ADR 055
-	//    seam 3, task 120). Falls back to a log reporter when no outbound channel is
-	//    configured. The SAME reporter instance is handed to the orchestrator core AND
-	//    held by the control-loop router (status answers + graceful "no such goal"
-	//    reports — ADR 054 §2), so all user-visible output flows through the one
-	//    mutex-guarded stdout owner.
-	//
-	//    NOTE: when AGENT_BUILDER_INBOUND=telegram is selected (step 11), the reporter
-	//    is replaced with the Telegram ReplyAdapter for the orchestrator's plan-summary
-	//    and status paths. The dispatch closure retains this pre-Telegram reporter for
-	//    per-sub-goal progress reports; a future task may wire the Telegram adapter into
-	//    the dispatch closure if per-sub-goal Telegram notifications are desired.
+	// 8. Environment reader + inbound/outbound channel resolution (REQ-190-01).
+	//    inboundFromEnv runs BEFORE reporter fallback, newTransportDispatch,
+	//    reporterStatusWriter, orchestrator.New, and statusHandler so when
+	//    AGENT_BUILDER_INBOUND=telegram (and ov.reporter == nil), the Telegram Reporter
+	//    (ReplyAdapter in envelope mode; PlaintextReporter in allowlist/pairing/open
+	//    modes) is shared across every outbound path instead of leaking intake,
+	//    clarification, approval, escalation, or completion reports to config.Stdout.
+	getenv := ov.getenv
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+
 	reporter := ov.reporter
+	source := ov.messageSource
+	switch {
+	case source != nil:
+		// use the injected typed source
+	case ov.source != nil:
+		source = goalSourceAsMessages(ov.source)
+	default:
+		inboundCtx := ov.ctx
+		if inboundCtx == nil {
+			inboundCtx = context.Background()
+		}
+		inboundSrc, inboundReporter, err := inboundFromEnv(inboundCtx, getenv, config.Stdin, auditSink, logger, config.Stderr)
+		if err != nil {
+			cleanup()
+			return orchestrateConfig{}, noop, fmt.Errorf("orchestrate: inbound channel: %w", err)
+		}
+		source = inboundSrc
+		if inboundReporter != nil && ov.reporter == nil {
+			reporter = inboundReporter
+		}
+	}
 	if reporter == nil {
 		reporter = newLogReporter(config.Stdout)
 	}
@@ -542,15 +562,12 @@ func assembleOrchestrate(config Config, ov assembleOverrides) (orchestrateConfig
 	// 9. Dispatch seam. Both shared ReplayCaches (one per direction) are threaded in
 	//    here so the assembled live dispatch path replay-checks every work-item AND
 	//    every returned result against the ONE long-lived cache for that direction
-	//    (083 SEC-001). A nil override means the env-backed dispatch that round-trips
-	//    the work-item + result through the worker transport before declaring success.
-	//    The reporter (step 8) is threaded in so the closure can report the worker's
-	//    real outcome (ADR 055 seam 3, task 120).
+	//    (083 SEC-001). The resolved reporter (step 8) is threaded in so worker
+	//    sub-goal completion/failure notices reach the active outbound channel.
 	dispatch := ov.dispatch
 	if dispatch == nil {
 		signingKey := ov.signingKey
 		if signingKey == nil {
-			// Already validated above; load once for the transport.
 			key, err := worker.LoadSigningKey()
 			if err != nil {
 				cleanup()
@@ -566,11 +583,7 @@ func assembleOrchestrate(config Config, ov assembleOverrides) (orchestrateConfig
 		dispatch = d
 	}
 
-	// 10. Async control-plane concurrency bounds (ADR 054 §1, task 112). The worker
-	//     semaphore is shared across ALL goal actors so the bound is fleet-wide
-	//     (total live workers), enforced inside dispatchPlan's per-sub-goal goroutine.
-	//     The status registry is one shared projection. Test overrides (maxWorkers/
-	//     maxGoals/registry/workerSem) take precedence over the env-parsed values.
+	// 10. Async control-plane concurrency bounds (ADR 054 §1, task 112).
 	maxWorkers := ov.maxWorkers
 	if maxWorkers <= 0 {
 		maxWorkers = envInt(os.Getenv, EnvMaxWorkers, defaultMaxWorkers)
@@ -595,28 +608,19 @@ func assembleOrchestrate(config Config, ov assembleOverrides) (orchestrateConfig
 	}
 
 	// 10b. Status writer for blocked-action reevaluation escalation (ADR 055 seam 4,
-	//      task 123, updated in task 130). The orchestrate path constructs a
-	//      reporterStatusWriter routing escalation text to the reporter (REQ-130-03).
+	//      task 123, updated in task 130 and task 190).
 	statusWriter := ov.statusWriter
 	if statusWriter == nil {
 		statusWriter = &reporterStatusWriter{reporter: reporter}
 	}
 
-	// Test seam (TC-123 / task 123): observe the exact StatusWriter the assembly feeds into
-	// orchestrator.New, proving the constructed status writer survives the control loop.
+	// Test seam (TC-123 / task 123): observe the exact StatusWriter the assembly feeds
+	// into orchestrator.New.
 	if ov.onStatusWriter != nil {
 		ov.onStatusWriter(statusWriter)
 	}
 
-	// 10c. getenv selection
-	getenv := ov.getenv
-	if getenv == nil {
-		getenv = os.Getenv
-	}
-
-	// Goal-level re-plan budget (ADR 065, task 169). Unlike the lenient concurrency
-	// bounds (envInt), a malformed value here is a fail-fast errUsageConfig error,
-	// mirroring the strict integer parse for AGENT_BUILDER_MAX_ATTEMPTS.
+	// Goal-level re-plan budget (ADR 065, task 169).
 	goalMaxAttempts := ov.goalMaxAttempts
 	if goalMaxAttempts <= 0 {
 		var gmaErr error
@@ -627,9 +631,7 @@ func assembleOrchestrate(config Config, ov assembleOverrides) (orchestrateConfig
 		}
 	}
 
-	// Sub-goal approval-wait timeout (ADR 065, task 171). Lenient: a malformed value
-	// falls back to the default rather than failing the subcommand, since it is a
-	// tuning knob for escalation timing, not a security gate.
+	// Sub-goal approval-wait timeout (ADR 065, task 171).
 	approvalTimeout := defaultApprovalTimeout
 	if raw := strings.TrimSpace(getenv(EnvApprovalTimeout)); raw != "" {
 		if d, perr := time.ParseDuration(raw); perr == nil && d > 0 {
@@ -637,8 +639,7 @@ func assembleOrchestrate(config Config, ov assembleOverrides) (orchestrateConfig
 		}
 	}
 
-	// 10d. Clarifier and GoalAnalyzer LLM seams (shared) (REQ-131-03, REQ-142-03)
-	// Build seams upfront if either clarifier or analyzer needs them.
+	// 10d. Clarifier and GoalAnalyzer LLM seams (shared) (REQ-131-03, REQ-142-03).
 	clarifierChoice := strings.TrimSpace(getenv(EnvClarifier))
 	analyzerChoice := strings.ToLower(strings.TrimSpace(getenv(EnvGoalAnalysis)))
 	needsSeams := (clarifierChoice == clarifierLLM) || (analyzerChoice == "llm")
@@ -655,7 +656,7 @@ func assembleOrchestrate(config Config, ov assembleOverrides) (orchestrateConfig
 		llmInvoke = inv
 	}
 
-	// 10e. Clarifier selection (REQ-131-03)
+	// 10e. Clarifier selection (REQ-131-03).
 	clarifier := ov.clarifier
 	if clarifier == nil {
 		clar, err := clarifierFromEnv(getenv, llmResolver, llmInvoke)
@@ -666,17 +667,14 @@ func assembleOrchestrate(config Config, ov assembleOverrides) (orchestrateConfig
 		clarifier = clar
 	}
 
-	// 10f. requireApproval selection: default true, false on lenient false values
+	// 10f. requireApproval selection: default true, false on lenient false values.
 	requireApproval := true
 	rawRequireApproval := strings.ToLower(strings.TrimSpace(getenv(EnvRequireApproval)))
 	if rawRequireApproval == "false" || rawRequireApproval == "0" || rawRequireApproval == "no" {
 		requireApproval = false
 	}
 
-	// Durable run journal (task 167/168; wired for daemon rehydration task 174). An
-	// override wins; otherwise build from AGENT_BUILDER_RUN_STORE_DIR when set. Nil =
-	// no durable journaling (byte-for-byte pre-task behavior). A malformed on-disk
-	// state fails assembly loud, before goal intake.
+	// Durable run journal (task 167/168; wired for daemon rehydration task 174).
 	runStore := ov.runStore
 	if runStore == nil {
 		if dir := strings.TrimSpace(getenv(EnvRunStoreDir)); dir != "" {
@@ -701,53 +699,13 @@ func assembleOrchestrate(config Config, ov assembleOverrides) (orchestrateConfig
 		orchestrator.WithClarifier(clarifier),
 		orchestrator.WithGetEnv(getenv),
 		orchestrator.WithRequireApproval(requireApproval),
-		// ADR 060: when AGENT_BUILDER_GOAL_ANALYSIS is enabled, classify the goal at
-		// intake and answer general questions over the channel. Nil analyzer (default)
-		// = every goal is coding (pre-060 behavior). The answerer routes to a brain by
-		// complexity via the single-shot Completer.
 		orchestrator.WithGoalAnalyzer(goalAnalyzerFromEnv(getenv, llmResolver, llmInvoke)),
 		orchestrator.WithAnswerer(cliAnswerer{}),
 		orchestrator.WithGoalMaxAttempts(goalMaxAttempts),
 	)
 
-	// Inbound message seam (ADR 054 §2). Precedence: an explicit typed MessageSource
-	// override → a goal-only GoalSource override adapted to messages → the live
-	// channel selected by AGENT_BUILDER_INBOUND (telegram or env/stdin default).
-	source := ov.messageSource
-	switch {
-	case source != nil:
-		// use the injected typed source
-	case ov.source != nil:
-		source = goalSourceAsMessages(ov.source)
-	default:
-		// Task 157: thread the top-level context into the Telegram adapter so its
-		// internal re-poll loop observes a genuine shutdown. ov.ctx carries the SAME
-		// context runControlLoop is later handed (set by runOrchestrate on the live path,
-		// and by the E2E harness for the cancel test); nil ⇒ never-cancelled default.
-		// getenv (ov.getenv-aware, defaulting to os.Getenv) is used here so a test can
-		// point AGENT_BUILDER_TELEGRAM_BASE_URL/_POLL_BACKOFF at a stub server.
-		inboundCtx := ov.ctx
-		if inboundCtx == nil {
-			inboundCtx = context.Background()
-		}
-		inboundSrc, inboundReporter, err := inboundFromEnv(inboundCtx, getenv, config.Stdin, auditSink, logger, config.Stderr)
-		if err != nil {
-			cleanup()
-			return orchestrateConfig{}, noop, fmt.Errorf("orchestrate: inbound channel: %w", err)
-		}
-		source = inboundSrc
-		// When Telegram is selected, override the reporter with the Telegram ReplyAdapter
-		// so acks/status/results flow back over the encrypted channel (ADR 054 §2).
-		if inboundReporter != nil && ov.reporter == nil {
-			reporter = inboundReporter
-		}
-	}
-
 	// Status handler (task 114): wire the live registry-read + Reporter-answer
-	// handler when no test override is provided. The handler captures
-	// context.Background() — a status read is a non-blocking registry snapshot
-	// that does not need the control-loop's cancellation signal (ADR 054 §3:
-	// status is immediate; it never waits on a goal actor).
+	// handler when no test override is provided.
 	statusHandler := ov.statusHandler
 	if statusHandler == nil {
 		statusHandler = newStatusHandler(context.Background(), registry, reporter)
@@ -929,7 +887,7 @@ func (oc orchestrateConfig) routeNewGoal(ctx context.Context, goal supervisor.Ta
 	// -> dispatchPlan -> runtime.Run -> Supervisor.Run to the run-loop's ctx.Done() arm,
 	// so cancelling it tears down ONLY this goal's in-flight workers - siblings derive
 	// independent contexts from the same parent (no blast radius).
-	goalCtx, cancel := context.WithCancel(ctx)
+	goalCtx, cancel := context.WithCancel(supervisor.WithGoalID(ctx, goal.ID))
 	oc.registry.SetCancelFunc(goal.ID, cancel)
 
 	// The goal actor (task 115) owns the goal's lifecycle: it acquires the admission
@@ -951,7 +909,7 @@ func (oc orchestrateConfig) routeStatus(ctx context.Context, goalID string) {
 		oc.report(ctx, "status: fleet (handler pending task 114)")
 		return
 	}
-	oc.report(ctx, fmt.Sprintf("status: goal %q (handler pending task 114)", goalID))
+	oc.report(supervisor.WithGoalID(ctx, goalID), fmt.Sprintf("status: goal %q (handler pending task 114)", goalID))
 }
 
 // routeCommand dispatches a MsgInfo/MsgCancel/MsgConfirm/MsgApprove/MsgDeny to the
@@ -961,7 +919,7 @@ func (oc orchestrateConfig) routeCommand(ctx context.Context, msg supervisor.Mes
 	if mailboxes.deliver(msg) {
 		return
 	}
-	oc.report(ctx, fmt.Sprintf("no such goal: %q (%s ignored)", msg.GoalID, msg.Kind))
+	oc.report(supervisor.WithGoalID(ctx, msg.GoalID), fmt.Sprintf("no such goal: %q (%s ignored)", msg.GoalID, msg.Kind))
 }
 
 // report sends a control-loop message over the shared Reporter, swallowing the
@@ -1575,7 +1533,7 @@ const openModeWarning = "WARNING: AGENT_BUILDER_TELEGRAM_AUTH_MODE=open — any 
 // or fully-rejected batch and returns ok=false ONLY when this context fires — never on a
 // single empty/rejected poll. Callers MUST pass the SAME context they later hand to the
 // control loop, so a cancel tears down both the adapter and the loop together.
-func assembleTelegramInbound(ctx context.Context, getenv func(string) string, sink audit.Sink, logger *slog.Logger, warnOut io.Writer) (*telegram.Adapter, *telegram.ReplyAdapter, error) {
+func assembleTelegramInbound(ctx context.Context, getenv func(string) string, sink audit.Sink, logger *slog.Logger, warnOut io.Writer) (*telegram.Adapter, supervisor.Reporter, error) {
 	// Resolve the inbound auth mode (ADR 063) and, for store-consulting modes, build+seed
 	// the persisted approved-sender store. Fail-fast on an unknown mode / blank-or-bad
 	// store path before decoding any crypto key material.
@@ -1585,7 +1543,7 @@ func assembleTelegramInbound(ctx context.Context, getenv func(string) string, si
 	}
 
 	// REQ-153-03: the mandatory footgun warning fires iff (and only iff) the resolved
-	// mode is "open" — exactly once per assembly, unconditional. No warning for any of
+	// mode is "open" - exactly once per assembly, unconditional. No warning for any of
 	// the other four modes.
 	if authMode == authz.ModeOpen && warnOut != nil {
 		_, _ = io.WriteString(warnOut, openModeWarning)
@@ -1599,14 +1557,7 @@ func assembleTelegramInbound(ctx context.Context, getenv func(string) string, si
 	}
 
 	// REQ-159-01/02 (task 159): seed the owner's own ID into the approved-sender store at
-	// startup, additively (union — same semantics as assembleTelegramAuthMode's APPROVED_IDS
-	// seeding above; never removes IDs already on disk) and persisted (0600, survives a
-	// restart from the same store path). Without this, DecidePairing's step 3 treats the
-	// owner's own first ordinary plaintext command exactly like a stranger's — routed to the
-	// pending flow — because store.Contains(ownerID) would otherwise never be true until the
-	// owner approved themselves. authStore is guaranteed non-nil here: ModePairing.ConsultsStore()
-	// is true, so assembleTelegramAuthMode always returns a non-nil store or a non-nil error
-	// for this mode (never both nil).
+	// startup, additively and persisted (0600).
 	if authMode == authz.ModePairing {
 		ownerIDStr := strconv.FormatInt(ownerID, 10)
 		if err := authStore.Add(ownerIDStr); err != nil {
@@ -1627,85 +1578,82 @@ func assembleTelegramInbound(ctx context.Context, getenv func(string) string, si
 		baseURL = defaultTelegramBaseURL
 	}
 
+	// REQ-190-02: AGENT_BUILDER_TELEGRAM_CHAT_ID and the 5 Ed25519/X25519 hex keys are
+	// required ONLY in envelope mode. Keyless modes (allowlist, pairing, open, disabled)
+	// assemble without crypto keys and route replies dynamically to each goal's
+	// originating chat_id (with CHAT_ID as an optional fallback for fleet broadcasts).
 	chatID := strings.TrimSpace(getenv(EnvTelegramChatID))
-	if chatID == "" {
-		return nil, nil, fmt.Errorf("orchestrate: %s is required when %s=telegram", EnvTelegramChatID, EnvInbound)
+
+	var (
+		trustedSigningKey ed25519.PublicKey
+		trustedX25519Pub  [32]byte
+		orchXPriv         [32]byte
+		orchEdPriv        ed25519.PrivateKey
+		opXPub            [32]byte
+	)
+
+	if authMode == authz.ModeEnvelope {
+		if chatID == "" {
+			return nil, nil, fmt.Errorf("orchestrate: %s is required when %s=telegram and %s=envelope", EnvTelegramChatID, EnvInbound, EnvTelegramAuthMode)
+		}
+
+		// Operator Ed25519 signing key (32 bytes public key, hex-encoded).
+		signingKeyHex := strings.TrimSpace(getenv(EnvTelegramSigningKey))
+		if signingKeyHex == "" {
+			return nil, nil, fmt.Errorf("orchestrate: %s is required when %s=telegram and %s=envelope", EnvTelegramSigningKey, EnvInbound, EnvTelegramAuthMode)
+		}
+		signingKeyBytes, decErr := hex.DecodeString(signingKeyHex)
+		if decErr != nil || len(signingKeyBytes) != ed25519.PublicKeySize {
+			return nil, nil, fmt.Errorf("orchestrate: %s must be a %d-byte hex-encoded Ed25519 public key", EnvTelegramSigningKey, ed25519.PublicKeySize)
+		}
+		trustedSigningKey = ed25519.PublicKey(signingKeyBytes)
+
+		// Operator X25519 public key (32 bytes, hex-encoded) - inbound sender.
+		x25519PubHex := strings.TrimSpace(getenv(EnvTelegramX25519Pub))
+		if x25519PubHex == "" {
+			return nil, nil, fmt.Errorf("orchestrate: %s is required when %s=telegram and %s=envelope", EnvTelegramX25519Pub, EnvInbound, EnvTelegramAuthMode)
+		}
+		x25519PubBytes, decErr := hex.DecodeString(x25519PubHex)
+		if decErr != nil || len(x25519PubBytes) != 32 {
+			return nil, nil, fmt.Errorf("orchestrate: %s must be a 32-byte hex-encoded X25519 public key", EnvTelegramX25519Pub)
+		}
+		copy(trustedX25519Pub[:], x25519PubBytes)
+
+		// Orchestrator X25519 private key (32 bytes, hex-encoded) - inbound recipient.
+		orchPrivHex := strings.TrimSpace(getenv(EnvTelegramOrchPriv))
+		if orchPrivHex == "" {
+			return nil, nil, fmt.Errorf("orchestrate: %s is required when %s=telegram and %s=envelope", EnvTelegramOrchPriv, EnvInbound, EnvTelegramAuthMode)
+		}
+		orchPrivBytes, decErr := hex.DecodeString(orchPrivHex)
+		if decErr != nil || len(orchPrivBytes) != 32 {
+			return nil, nil, fmt.Errorf("orchestrate: %s must be a 32-byte hex-encoded X25519 private key", EnvTelegramOrchPriv)
+		}
+		copy(orchXPriv[:], orchPrivBytes)
+
+		// Orchestrator Ed25519 private key (64 bytes, hex-encoded) - outbound signer.
+		orchEdPrivHex := strings.TrimSpace(getenv(EnvTelegramOrchEdPriv))
+		if orchEdPrivHex == "" {
+			return nil, nil, fmt.Errorf("orchestrate: %s is required when %s=telegram and %s=envelope", EnvTelegramOrchEdPriv, EnvInbound, EnvTelegramAuthMode)
+		}
+		orchEdPrivBytes, decErr := hex.DecodeString(orchEdPrivHex)
+		if decErr != nil || len(orchEdPrivBytes) != ed25519.PrivateKeySize {
+			return nil, nil, fmt.Errorf("orchestrate: %s must be a %d-byte hex-encoded Ed25519 private key", EnvTelegramOrchEdPriv, ed25519.PrivateKeySize)
+		}
+		orchEdPriv = ed25519.PrivateKey(orchEdPrivBytes)
+
+		// Operator X25519 public key for outbound sealing (32 bytes, hex-encoded).
+		opX25519PubHex := strings.TrimSpace(getenv(EnvTelegramOpX25519Pub))
+		if opX25519PubHex == "" {
+			return nil, nil, fmt.Errorf("orchestrate: %s is required when %s=telegram and %s=envelope", EnvTelegramOpX25519Pub, EnvInbound, EnvTelegramAuthMode)
+		}
+		opX25519PubBytes, decErr := hex.DecodeString(opX25519PubHex)
+		if decErr != nil || len(opX25519PubBytes) != 32 {
+			return nil, nil, fmt.Errorf("orchestrate: %s must be a 32-byte hex-encoded X25519 public key", EnvTelegramOpX25519Pub)
+		}
+		copy(opXPub[:], opX25519PubBytes)
 	}
 
-	// Operator Ed25519 signing key (32 bytes public key, hex-encoded).
-	signingKeyHex := strings.TrimSpace(getenv(EnvTelegramSigningKey))
-	if signingKeyHex == "" {
-		return nil, nil, fmt.Errorf("orchestrate: %s is required when %s=telegram", EnvTelegramSigningKey, EnvInbound)
-	}
-	signingKeyBytes, err := hex.DecodeString(signingKeyHex)
-	if err != nil || len(signingKeyBytes) != ed25519.PublicKeySize {
-		return nil, nil, fmt.Errorf("orchestrate: %s must be a %d-byte hex-encoded Ed25519 public key", EnvTelegramSigningKey, ed25519.PublicKeySize)
-	}
-	trustedSigningKey := ed25519.PublicKey(signingKeyBytes)
-
-	// Operator X25519 public key (32 bytes, hex-encoded) — inbound sender.
-	x25519PubHex := strings.TrimSpace(getenv(EnvTelegramX25519Pub))
-	if x25519PubHex == "" {
-		return nil, nil, fmt.Errorf("orchestrate: %s is required when %s=telegram", EnvTelegramX25519Pub, EnvInbound)
-	}
-	x25519PubBytes, err := hex.DecodeString(x25519PubHex)
-	if err != nil || len(x25519PubBytes) != 32 {
-		return nil, nil, fmt.Errorf("orchestrate: %s must be a 32-byte hex-encoded X25519 public key", EnvTelegramX25519Pub)
-	}
-	var trustedX25519Pub [32]byte
-	copy(trustedX25519Pub[:], x25519PubBytes)
-
-	// Orchestrator X25519 private key (32 bytes, hex-encoded) — inbound recipient.
-	orchPrivHex := strings.TrimSpace(getenv(EnvTelegramOrchPriv))
-	if orchPrivHex == "" {
-		return nil, nil, fmt.Errorf("orchestrate: %s is required when %s=telegram", EnvTelegramOrchPriv, EnvInbound)
-	}
-	orchPrivBytes, err := hex.DecodeString(orchPrivHex)
-	if err != nil || len(orchPrivBytes) != 32 {
-		return nil, nil, fmt.Errorf("orchestrate: %s must be a 32-byte hex-encoded X25519 private key", EnvTelegramOrchPriv)
-	}
-	var orchXPriv [32]byte
-	copy(orchXPriv[:], orchPrivBytes)
-
-	// Orchestrator Ed25519 private key (64 bytes, hex-encoded) — outbound signer.
-	orchEdPrivHex := strings.TrimSpace(getenv(EnvTelegramOrchEdPriv))
-	if orchEdPrivHex == "" {
-		return nil, nil, fmt.Errorf("orchestrate: %s is required when %s=telegram", EnvTelegramOrchEdPriv, EnvInbound)
-	}
-	orchEdPrivBytes, err := hex.DecodeString(orchEdPrivHex)
-	if err != nil || len(orchEdPrivBytes) != ed25519.PrivateKeySize {
-		return nil, nil, fmt.Errorf("orchestrate: %s must be a %d-byte hex-encoded Ed25519 private key", EnvTelegramOrchEdPriv, ed25519.PrivateKeySize)
-	}
-	orchEdPriv := ed25519.PrivateKey(orchEdPrivBytes)
-
-	// Operator X25519 public key for outbound sealing (32 bytes, hex-encoded).
-	opX25519PubHex := strings.TrimSpace(getenv(EnvTelegramOpX25519Pub))
-	if opX25519PubHex == "" {
-		return nil, nil, fmt.Errorf("orchestrate: %s is required when %s=telegram", EnvTelegramOpX25519Pub, EnvInbound)
-	}
-	opX25519PubBytes, err := hex.DecodeString(opX25519PubHex)
-	if err != nil || len(opX25519PubBytes) != 32 {
-		return nil, nil, fmt.Errorf("orchestrate: %s must be a 32-byte hex-encoded X25519 public key", EnvTelegramOpX25519Pub)
-	}
-	var opXPub [32]byte
-	copy(opXPub[:], opX25519PubBytes)
-
-	// Armor content guard (task 158, ADR 064). AGENT_BUILDER_TELEGRAM_ARMOR_BIN resolves
-	// an executable armor binary; when resolvable, a REAL armor.Guard is wired as the
-	// adapter's ContentGuard for EVERY auth mode. An unresolvable configured value is a
-	// fail-fast errUsageConfig error (resolveTelegramArmorBin).
-	//
-	// When no armor binary is configured:
-	//   - envelope/disabled: retains the pre-task fail-open allowAllContentGuard default.
-	//     The load-bearing trust gate on this path is the envelope-verify pipeline
-	//     (Ed25519 verify + X25519 decrypt + replay-cache), which is always enforced;
-	//     armor is an additional injection filter over already-authenticated operator
-	//     plaintext, so fail-open here degrades that extra filter, not authentication.
-	//   - allowlist/pairing/open: these modes have NO cryptographic authentication gate
-	//     at all (ADR 063 Decision 2), so armor is not an additional filter for them — it
-	//     is the ONLY content-level defense alongside the sender-ID gate. Assembling with
-	//     one of these modes resolved and no armor binary configured is therefore a
-	//     fail-fast errUsageConfig error, never a silent fail-open guard.
+	// Armor content guard (task 158, ADR 064).
 	armorBin, err := resolveTelegramArmorBin(getenv)
 	if err != nil {
 		return nil, nil, err
@@ -1715,16 +1663,15 @@ func assembleTelegramInbound(ctx context.Context, getenv func(string) string, si
 	case armorBin != "":
 		guard = armor.NewGuard(armor.Config{Command: []string{armorBin}})
 	case authMode == authz.ModeEnvelope || authMode == authz.ModeDisabled:
-		// Unchanged pre-task fail-open default; see rationale above.
+		// Unchanged pre-task fail-open default for envelope/disabled.
 	default:
-		return nil, nil, fmt.Errorf("%w: %s is required when %s=%s (no cryptographic auth gate on this mode; armor is the only content-level defense — see ADR 064)",
+		return nil, nil, fmt.Errorf("%w: %s is required when %s=%s (no cryptographic auth gate on this mode; armor is the only content-level defense - see ADR 064)",
 			errUsageConfig, EnvTelegramArmorBin, EnvTelegramAuthMode, authMode)
 	}
 
 	// Pairing mode (ADR 063 Decision 3) needs a PLAINTEXT outbound notifier for the
-	// "pending" reply to an unknown sender and the approve/deny notification to the owner
-	// — distinct from the envelope-sealing ReplyAdapter (an unknown sender holds no
-	// envelope key). Wired only in pairing mode; nil (and the owner chat blank) otherwise.
+	// "pending" reply to an unknown sender and the "pair approve/deny" notification to
+	// the owner. Wired only in pairing mode; nil otherwise.
 	var notifier telegram.PairingNotifier
 	ownerChatID := ""
 	if authMode == authz.ModePairing {
@@ -1733,18 +1680,20 @@ func assembleTelegramInbound(ctx context.Context, getenv func(string) string, si
 			BaseURL:  baseURL,
 			Logger:   logger,
 		})
-		// In a 1:1 owner DM, the owner's chat ID equals the owner sender ID.
 		ownerChatID = strconv.FormatInt(ownerID, 10)
 	}
 
-	// Task 157: the adapter's re-poll/backoff interval. Unset/blank/unparseable ⇒ the
-	// adapter's built-in 1s default (a zero PollBackoff triggers the NewAdapter default).
 	var pollBackoff time.Duration
 	if raw := strings.TrimSpace(getenv(EnvTelegramPollBackoff)); raw != "" {
 		if d, perr := time.ParseDuration(raw); perr == nil && d > 0 {
 			pollBackoff = d
 		}
 	}
+
+	// Shared bounded (chatID, msgID) -> goalID and goalID -> originating chatID cache
+	// linking outbound Telegram prompts (clarification, plan approval, sub-goal
+	// approval, status) with inbound reply-to messages (REQ-190-02).
+	goalCache := telegram.NewGoalCache(0)
 
 	adapter := telegram.NewAdapter(telegram.Config{
 		BotToken:          botToken,
@@ -1762,28 +1711,42 @@ func assembleTelegramInbound(ctx context.Context, getenv func(string) string, si
 		OwnerID:           ownerID,
 		OwnerChatID:       ownerChatID,
 		Notifier:          notifier,
+		GoalCache:         goalCache,
 	})
 
-	replyAdapter := telegram.NewReplyAdapter(telegram.ReplyConfig{
-		BotToken:   botToken,
-		BaseURL:    baseURL,
-		ChatID:     chatID,
-		OrchEdPriv: orchEdPriv,
-		OrchXPriv:  orchXPriv,
-		OpXPub:     opXPub,
-		Logger:     logger,
-	})
+	var outboundReporter supervisor.Reporter
+	if authMode == authz.ModeEnvelope {
+		outboundReporter = telegram.NewReplyAdapter(telegram.ReplyConfig{
+			BotToken:   botToken,
+			BaseURL:    baseURL,
+			ChatID:     chatID,
+			OrchEdPriv: orchEdPriv,
+			OrchXPriv:  orchXPriv,
+			OpXPub:     opXPub,
+			GoalCache:  goalCache,
+			Logger:     logger,
+		})
+	} else {
+		defaultChatID := chatID
+		if defaultChatID == "" && ownerChatID != "" {
+			defaultChatID = ownerChatID
+		}
+		outboundReporter = telegram.NewPlaintextReporter(telegram.PlaintextReporterConfig{
+			BotToken:      botToken,
+			BaseURL:       baseURL,
+			DefaultChatID: defaultChatID,
+			GoalCache:     goalCache,
+			Logger:        logger,
+		})
+	}
 
-	return adapter, replyAdapter, nil
+	return adapter, outboundReporter, nil
 }
 
 // allowAllContentGuard is the fail-open content guard used when AGENT_BUILDER_INBOUND=telegram,
 // no armor binary is configured (AGENT_BUILDER_TELEGRAM_ARMOR_BIN), and the resolved auth
-// mode is envelope or disabled (task 158, ADR 064) — the only modes where fail-open is
-// permitted; allowlist/pairing/open fail assembly instead (see assembleTelegramInbound). It
-// always ALLOWS content through — the envelope-verify pipeline (Ed25519+X25519+AEAD) is the
-// load-bearing gate on those two modes; armor is an additional filter. This guard satisfies
-// telegram.ContentGuard without importing armor.
+// mode is envelope or disabled (task 158, ADR 064) - the only modes where fail-open is
+// permitted; allowlist/pairing/open fail assembly instead (see assembleTelegramInbound).
 type allowAllContentGuard struct{}
 
 func (allowAllContentGuard) DecideContent(_ context.Context, candidate ingestion.ContentCandidate) (ingestion.Decision, error) {
@@ -1812,21 +1775,19 @@ Optional environment:
   AGENT_BUILDER_AUDIT_RECORD         audit chain logfile (shared orchestrator+worker sink)
   AGENT_BUILDER_AUDIT_BIN            audit-trail binary
 
-When AGENT_BUILDER_INBOUND=telegram, these are also required:
-  AGENT_BUILDER_TELEGRAM_BOT_TOKEN   Telegram Bot API token
-  AGENT_BUILDER_TELEGRAM_BASE_URL    Bot API base URL (default: https://api.telegram.org)
-  AGENT_BUILDER_TELEGRAM_SIGNING_KEY operator Ed25519 public key (hex 32 bytes)
-  AGENT_BUILDER_TELEGRAM_X25519_PUB  operator X25519 public key (hex 32 bytes)
-  AGENT_BUILDER_TELEGRAM_ORCH_PRIV   orchestrator X25519 private key (hex 32 bytes)
-  AGENT_BUILDER_TELEGRAM_ORCH_ED_PRIV orchestrator Ed25519 private key (hex 64 bytes)
-  AGENT_BUILDER_TELEGRAM_OP_X25519_PUB operator X25519 public key for outbound (hex 32 bytes)
-  AGENT_BUILDER_TELEGRAM_CHAT_ID     Telegram chat ID for outbound replies
-
-Optional inbound auth mode (ADR 063; default "envelope" = today's behavior):
+When AGENT_BUILDER_INBOUND=telegram:
+  AGENT_BUILDER_TELEGRAM_BOT_TOKEN      Telegram Bot API token (required in all modes)
+  AGENT_BUILDER_TELEGRAM_BASE_URL       Bot API base URL (default: https://api.telegram.org)
   AGENT_BUILDER_TELEGRAM_AUTH_MODE      "envelope" (default) | "allowlist" | "pairing" | "open" | "disabled"
+  AGENT_BUILDER_TELEGRAM_CHAT_ID        outbound chat ID (required in envelope mode; optional fallback in plaintext modes)
+  AGENT_BUILDER_TELEGRAM_SIGNING_KEY    operator Ed25519 public key, hex 32 bytes (required in envelope mode)
+  AGENT_BUILDER_TELEGRAM_X25519_PUB     operator X25519 public key, hex 32 bytes (required in envelope mode)
+  AGENT_BUILDER_TELEGRAM_ORCH_PRIV      orchestrator X25519 private key, hex 32 bytes (required in envelope mode)
+  AGENT_BUILDER_TELEGRAM_ORCH_ED_PRIV   orchestrator Ed25519 private key, hex 64 bytes (required in envelope mode)
+  AGENT_BUILDER_TELEGRAM_OP_X25519_PUB  operator X25519 public key for outbound, hex 32 bytes (required in envelope mode)
   AGENT_BUILDER_TELEGRAM_APPROVED_STORE path to 0600 JSON approved-sender store (required for allowlist/pairing)
   AGENT_BUILDER_TELEGRAM_APPROVED_IDS   comma-separated numeric sender IDs seeded into the store (allowlist)
-  AGENT_BUILDER_TELEGRAM_OWNER_ID       numeric owner sender ID who approves/denies pending senders (required for pairing)
-  AGENT_BUILDER_TELEGRAM_ARMOR_BIN      armor binary wired as the ContentGuard on every mode (required for allowlist/pairing/open; else fail-open on envelope/disabled — ADR 064)
+  AGENT_BUILDER_TELEGRAM_OWNER_ID       numeric owner sender ID who runs "pair approve <id>" / "pair deny <id>" (required for pairing)
+  AGENT_BUILDER_TELEGRAM_ARMOR_BIN      armor binary wired as ContentGuard (required for allowlist/pairing/open; fail-open on envelope/disabled - ADR 064)
 `)
 }

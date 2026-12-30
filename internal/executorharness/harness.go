@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/tkdtaylor/agent-builder/internal/ingestion"
@@ -82,6 +83,9 @@ type ToolCallResult struct {
 // HandleWebContent constructs a content candidate, reviews it, and invokes the
 // continuation only when the broker releases an allow decision.
 func (h Harness) HandleWebContent(ctx context.Context, event WebContentEvent, continuation ContentContinuation) ContentResult {
+	if strings.TrimSpace(event.SourceURI) == "" {
+		return ContentResult{Err: ingestion.ErrBlankSourceURI}
+	}
 	candidate, err := ingestion.NewContentCandidate(ingestion.ContentInput{
 		ID:          event.ID,
 		Content:     event.Content,

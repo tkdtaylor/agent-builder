@@ -542,6 +542,7 @@ func (o *Orchestrator) planGoal(ctx context.Context, goal supervisor.Task) (Plan
 // ConfirmAndPlan immediately. Otherwise, it sets StateClarifying, runs the clarifier,
 // reports any questions, and returns.
 func (o *Orchestrator) BeginGoal(ctx context.Context, goal supervisor.Task) error {
+	ctx = supervisor.WithGoalID(ctx, goal.ID)
 	o.emitFleetEvent(audit.AuditEvent{Action: audit.ActionGoalIntake, TaskID: goal.ID, RunID: goal.ID})
 
 	// ADR 060: analyze the goal's kind before the coding-centric flow. A KindAnswer
@@ -574,6 +575,7 @@ func (o *Orchestrator) BeginGoal(ctx context.Context, goal supervisor.Task) erro
 // analyzer emitted, ADR 061 §4) and reports the answer over the channel. It is
 // read-only inference - no worker, no gate, no branch, no approval.
 func (o *Orchestrator) answerGoal(ctx context.Context, goal supervisor.Task, analysis GoalAnalysis) error {
+	ctx = supervisor.WithGoalID(ctx, goal.ID)
 	if o.answerer == nil {
 		o.registry.SetState(goal.ID, StateFailed)
 		if err := o.reporter.Report(ctx, "Cannot answer: no answerer configured for the general (non-coding) path."); err != nil {
@@ -608,6 +610,7 @@ func (o *Orchestrator) answerGoal(ctx context.Context, goal supervisor.Task, ana
 
 // ClarifyAndReport runs the clarifier on the goal and reports questions or ready prompt.
 func (o *Orchestrator) ClarifyAndReport(ctx context.Context, goal supervisor.Task) error {
+	ctx = supervisor.WithGoalID(ctx, goal.ID)
 	res, err := o.clarifyGoal(ctx, goal)
 	if err != nil {
 		o.registry.SetState(goal.ID, StateFailed)
@@ -635,6 +638,7 @@ func (o *Orchestrator) ClarifyAndReport(ctx context.Context, goal supervisor.Tas
 // bounded re-plan loop up to goalMaxAttempts. When goalMaxAttempts <= 1, it
 // performs a single attempt (preserving existing extraction semantics).
 func (o *Orchestrator) ConfirmAndPlan(ctx context.Context, goal supervisor.Task) (PlanResult, error) {
+	ctx = supervisor.WithGoalID(ctx, goal.ID)
 	maxAttempts := o.goalMaxAttempts
 	if maxAttempts <= 0 {
 		maxAttempts = 1
@@ -644,6 +648,7 @@ func (o *Orchestrator) ConfirmAndPlan(ctx context.Context, goal supervisor.Task)
 
 // confirmAndPlanOnce performs a single attempt of planning, policy gating, and dispatch.
 func (o *Orchestrator) confirmAndPlanOnce(ctx context.Context, goal supervisor.Task) (PlanResult, error) {
+	ctx = supervisor.WithGoalID(ctx, goal.ID)
 	// Registry projection (ADR 054 §3): the actor owns its goalID's state. Intake ->
 	// Planning. A nil registry is a no-op; this never gates control flow.
 	o.registry.SetState(goal.ID, StatePlanning)
@@ -740,6 +745,7 @@ func (o *Orchestrator) decideForPlan(goalID string, req policy.DecideRequest) (p
 // updates the registry state to StateAwaitingApproval, and reports the approval
 // solicitation to the operator.
 func (o *Orchestrator) pauseForApproval(ctx context.Context, plan Plan) (PlanResult, error) {
+	ctx = supervisor.WithGoalID(ctx, plan.GoalID)
 	// Pause-and-resume (ADR 046 §4): hold the plan, report it, dispatch nothing.
 	// When the store implements TamperAwarePlanStore (MemoryGuardPlanStore), use
 	// TryPut so write-gate rejections surface as errors (REQ-084-01 / ADR 049 §2).
@@ -782,6 +788,7 @@ func (o *Orchestrator) Handle(ctx context.Context, goal supervisor.Task) (PlanRe
 // before acting - task 098 SEC-001 carry-forward. A role mismatch, an unknown
 // goal, or a rejection dispatches nothing.
 func (o *Orchestrator) Resume(ctx context.Context, approval Approval) (PlanResult, error) {
+	ctx = supervisor.WithGoalID(ctx, approval.GoalID)
 	if approval.From != approvalFromRole || approval.To != approvalToRole {
 		return PlanResult{}, fmt.Errorf("orchestrator: approval role mismatch: from=%q to=%q (want from=%q to=%q)",
 			approval.From, approval.To, approvalFromRole, approvalToRole)
@@ -851,6 +858,7 @@ func (o *Orchestrator) Resume(ctx context.Context, approval Approval) (PlanResul
 // When the queue is empty this is equivalent to Resume (re-plan on the unchanged
 // goal text), so the actor may always route an approved goal through ResumeWithFold.
 func (o *Orchestrator) ResumeWithFold(ctx context.Context, approval Approval, goal supervisor.Task) (PlanResult, error) {
+	ctx = supervisor.WithGoalID(ctx, approval.GoalID)
 	if approval.From != approvalFromRole || approval.To != approvalToRole {
 		return PlanResult{}, fmt.Errorf("orchestrator: approval role mismatch: from=%q to=%q (want from=%q to=%q)",
 			approval.From, approval.To, approvalFromRole, approvalToRole)
@@ -961,6 +969,7 @@ func FoldGoalText(original string, info []string) string {
 // info is still available to fold on approve. It is a no-op error if no plan is
 // pending for the goal.
 func (o *Orchestrator) SolicitApproval(ctx context.Context, goalID string) error {
+	ctx = supervisor.WithGoalID(ctx, goalID)
 	if o.isPlanConsumed(goalID) {
 		return fmt.Errorf("orchestrator: no pending plan for goal %q", goalID)
 	}
@@ -1060,6 +1069,7 @@ func (o *Orchestrator) dispatchPlan(ctx context.Context, plan Plan) (PlanResult,
 // resume path re-drive exactly the interrupted sub-goals without re-running the
 // completed ones (task 168).
 func (o *Orchestrator) dispatchSubGoals(ctx context.Context, plan Plan, subs []SubGoal) (PlanResult, error) {
+	ctx = supervisor.WithGoalID(ctx, plan.GoalID)
 	defer func() {
 		if !o.planAwaitingApproval(plan.GoalID) {
 			o.releasePlanPolicy(plan.GoalID)

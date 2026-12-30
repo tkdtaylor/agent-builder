@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -263,19 +264,20 @@ func runSend(config Config, args []string) int {
 		return 1
 	}
 
-	// POST to Telegram
-	url := fmt.Sprintf("%s/bot%s/sendMessage", baseURL, token)
-	resp, err := http.Post(url, "application/json", bytes.NewReader(bodyJSON))
+	// POST to Telegram with a bounded HTTP timeout and token-redacted error reporting.
+	reqURL := fmt.Sprintf("%s/bot%s/sendMessage", baseURL, token)
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Post(reqURL, "application/json", bytes.NewReader(bodyJSON))
 	if err != nil {
-		writef(config.Stderr, "error: failed to POST to Telegram: %v\n", err)
+		writef(config.Stderr, "error: failed to POST to Telegram: %s\n", redactSendToken(err.Error(), token))
 		return 1
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	// Check response status
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		writef(config.Stderr, "error: Telegram API returned %d: %s\n", resp.StatusCode, string(body))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+		writef(config.Stderr, "error: Telegram API returned %d: %s\n", resp.StatusCode, redactSendToken(string(body), token))
 		return 1
 	}
 
@@ -284,7 +286,7 @@ func runSend(config Config, args []string) int {
 		OK bool `json:"ok"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&apiResp); err != nil {
-		writef(config.Stderr, "error: failed to parse Telegram response: %v\n", err)
+		writef(config.Stderr, "error: failed to parse Telegram response: %s\n", redactSendToken(err.Error(), token))
 		return 1
 	}
 
@@ -294,6 +296,24 @@ func runSend(config Config, args []string) int {
 	}
 
 	return ExitOK
+}
+
+func redactSendToken(s, token string) string {
+	if s == "" || token == "" {
+		return s
+	}
+	out := s
+	for _, variant := range []string{
+		token,
+		url.PathEscape(token),
+		url.QueryEscape(token),
+		strings.ReplaceAll(url.QueryEscape(token), "%3A", "%3a"),
+	} {
+		if variant != "" {
+			out = strings.ReplaceAll(out, variant, "[REDACTED]")
+		}
+	}
+	return out
 }
 
 func runReplyOpen(config Config, args []string) int {

@@ -149,10 +149,10 @@ func TestTC152_01_UnknownSenderPendingAndOwnerNotified(t *testing.T) {
 		t.Fatalf("messages to owner chat 1 = %d, want 1", len(ownerMsgs))
 	}
 	on := ownerMsgs[0]
-	if !strings.Contains(on, "77") || !strings.Contains(on, "approve 77") || !strings.Contains(on, "deny 77") {
-		t.Errorf("owner notification %q missing sender ID or approve/deny instruction", on)
+	if !strings.Contains(on, "77") || !strings.Contains(on, "pair approve 77") || !strings.Contains(on, "pair deny 77") {
+		t.Errorf("owner notification %q missing sender ID or pair approve/deny instruction", on)
 	}
-	// Store unchanged — no self/auto approval.
+	// Store unchanged - no self/auto approval.
 	assertNotApproved(t, h.store, "77")
 }
 
@@ -205,12 +205,12 @@ func TestTC152_02_PendingSenderStatusTextDoesNotRouteAsCommand(t *testing.T) {
 
 // --- TC-152-03 -----------------------------------------------------------------------
 
-// TC-152-03: owner's "approve 77" adds 77 to the store, persists it, audits it, confirms
+// TC-152-03: owner's "pair approve 77" adds 77 to the store, persists it, audits it, confirms
 // to the owner, and derives no message.
 func TestTC152_03_OwnerApproveAddsToStore(t *testing.T) {
 	dir := t.TempDir()
 	storePath := filepath.Join(dir, "approved.json")
-	srv := scriptedServer(t, pairingUpdate{text: "approve 77", senderID: 1})
+	srv := scriptedServer(t, pairingUpdate{text: "pair approve 77", senderID: 1})
 	h := newPairingHarness(t, srv, 1, storePath)
 
 	_, ok, err := h.adapter.Next()
@@ -239,11 +239,11 @@ func TestTC152_03_OwnerApproveAddsToStore(t *testing.T) {
 	}
 }
 
-// TC-152-03 edge: malformed owner grammar ("approve", "approve foo") is rejected without
-// crashing, no store mutation, a malformed audit event, and no fall-through to routing.
+// TC-152-03 edge: malformed owner grammar ("pair", "pair approve", "pair approve foo") is
+// rejected without crashing, no store mutation, a malformed audit event, and no fall-through.
 func TestTC152_03_MalformedOwnerGrammarRejected(t *testing.T) {
 	dir := t.TempDir()
-	for _, bad := range []string{"approve", "approve foo", "deny", "deny xyz"} {
+	for _, bad := range []string{"pair", "pair approve", "pair approve foo", "pair deny", "pair deny xyz"} {
 		t.Run(bad, func(t *testing.T) {
 			srv := scriptedServer(t, pairingUpdate{text: bad, senderID: 1})
 			h := newPairingHarness(t, srv, 1, filepath.Join(dir, "approved-"+strings.ReplaceAll(bad, " ", "_")+".json"))
@@ -266,13 +266,13 @@ func TestTC152_03_MalformedOwnerGrammarRejected(t *testing.T) {
 
 // --- TC-152-04 -----------------------------------------------------------------------
 
-// TC-152-04: owner's "deny 77" does NOT add 77, audits the denial, confirms to the owner,
-// and a later message from 77 still re-enters the pending path.
+// TC-152-04: owner's "pair deny 77" does NOT add 77, audits the denial, confirms to the
+// owner, and a later message from 77 still re-enters the pending path.
 func TestTC152_04_OwnerDenyDoesNotApproveAndAllowsReRequest(t *testing.T) {
 	dir := t.TempDir()
 	storePath := filepath.Join(dir, "approved.json")
 	srv := scriptedServer(t,
-		pairingUpdate{text: "deny 77", senderID: 1},         // owner denies
+		pairingUpdate{text: "pair deny 77", senderID: 1},    // owner denies
 		pairingUpdate{text: "let me back in", senderID: 77}, // denied sender re-requests
 	)
 	h := newPairingHarness(t, srv, 1, storePath)
@@ -290,7 +290,7 @@ func TestTC152_04_OwnerDenyDoesNotApproveAndAllowsReRequest(t *testing.T) {
 		t.Errorf("owner deny confirmation = %v, want one 'denied' message", ownerMsgs)
 	}
 
-	// (2) denied sender re-requests → back in the pending path (not blocked, not approved).
+	// (2) denied sender re-requests -> back in the pending path (not blocked, not approved).
 	if _, ok, err := h.adapter.Next(); err != nil || ok {
 		t.Fatalf("re-request Next: ok=%v err=%v, want no message (pending)", ok, err)
 	}
@@ -302,16 +302,12 @@ func TestTC152_04_OwnerDenyDoesNotApproveAndAllowsReRequest(t *testing.T) {
 
 // --- TC-152-05 (LOAD-BEARING) --------------------------------------------------------
 
-// TC-152-05: a stranger's "approve <own-id>" CANNOT self-approve. It routes as ordinary
-// pending input (owner notified, sender told pending); the store is unchanged and NO
-// "approved" reply is ever sent to the stranger.
-//
-// Mutation resistance: if the owner gate were removed (a stranger reaching the approve
-// branch), 77 WOULD be added to the store and an "approved" confirmation sent — both are
-// asserted false here, so that mutation FAILS this test.
+// TC-152-05: a stranger's "pair approve <own-id>" CANNOT self-approve. It routes as
+// ordinary pending input (owner notified, sender told pending); the store is unchanged
+// and NO "approved" reply is ever sent to the stranger.
 func TestTC152_05_StrangerCannotSelfApprove(t *testing.T) {
 	dir := t.TempDir()
-	srv := scriptedServer(t, pairingUpdate{text: "approve 77", senderID: 77}) // stranger 77, owner is 1
+	srv := scriptedServer(t, pairingUpdate{text: "pair approve 77", senderID: 77}) // stranger 77, owner is 1
 	h := newPairingHarness(t, srv, 1, filepath.Join(dir, "approved.json"))
 
 	_, ok, err := h.adapter.Next()
@@ -321,39 +317,35 @@ func TestTC152_05_StrangerCannotSelfApprove(t *testing.T) {
 	if ok {
 		t.Fatal("stranger approve derived a message, want pending (no message)")
 	}
-	// CRUX: store unchanged — the stranger did not self-approve.
+	// CRUX: store unchanged - the stranger did not self-approve.
 	assertNotApproved(t, h.store, "77")
 	if h.store.Len() != 0 {
 		t.Errorf("store len = %d after stranger self-approve attempt, want 0", h.store.Len())
 	}
-	// It fired the ordinary pending path: pairing_request audit, owner notified, sender
-	// told pending — NOT the approval path.
 	if got := countAuditReason(h.sink, string(authz.ReasonPairingRequest)); got != 1 {
 		t.Errorf("pairing_request audit count = %d, want 1 (routed as ordinary pending)", got)
 	}
 	if got := countAuditReason(h.sink, string(authz.ReasonPairingApproved)); got != 0 {
 		t.Errorf("pairing_approved audit count = %d, want 0 (must NOT self-approve)", got)
 	}
-	// The stranger (chat 77) got a "pending" reply — never an "approved" confirmation.
 	for _, m := range notifTo(h.notifier, "77") {
 		if strings.Contains(strings.ToLower(m), "approved") {
-			t.Errorf("stranger received an 'approved' reply %q — self-approval leaked", m)
+			t.Errorf("stranger received an 'approved' reply %q - self-approval leaked", m)
 		}
 	}
 	if senderMsgs := notifTo(h.notifier, "77"); len(senderMsgs) != 1 || !strings.Contains(strings.ToLower(senderMsgs[0]), "pending") {
 		t.Errorf("stranger reply = %v, want one 'pending' message", senderMsgs)
 	}
-	// The owner (chat 1) was notified of the pending request (proving ordinary path).
 	if ownerMsgs := notifTo(h.notifier, "1"); len(ownerMsgs) != 1 {
 		t.Errorf("owner notifications = %d, want 1 (stranger routed as pending request)", len(ownerMsgs))
 	}
 }
 
-// TC-152-05 edge: a stranger's "deny 77" (denying its own request) is likewise ordinary
-// pending input, not the owner grammar.
+// TC-152-05 edge: a stranger's "pair deny 77" (denying its own request) is likewise
+// ordinary pending input, not the owner grammar.
 func TestTC152_05_StrangerDenyIsOrdinaryPending(t *testing.T) {
 	dir := t.TempDir()
-	srv := scriptedServer(t, pairingUpdate{text: "deny 77", senderID: 77})
+	srv := scriptedServer(t, pairingUpdate{text: "pair deny 77", senderID: 77})
 	h := newPairingHarness(t, srv, 1, filepath.Join(dir, "approved.json"))
 
 	if _, ok, err := h.adapter.Next(); err != nil || ok {
@@ -402,38 +394,26 @@ func TestTC152_06_ApprovedSenderRoutesNormally(t *testing.T) {
 
 // --- TC-152-07 (LOAD-BEARING ORDERING) -----------------------------------------------
 
-// TC-152-07: the owner's "approve 123" is consumed by the grammar (no message), while the
-// owner's SEPARATE later "status" routes normally as MsgStatus — proving interception is
-// per-message and grammar-gated (owner-ID AND approve/deny text), not a blanket
+// TC-152-07: the owner's "pair approve 123" is consumed by the grammar (no message), while
+// the owner's SEPARATE later "status" routes normally as MsgStatus - proving interception is
+// per-message and grammar-gated (owner-ID AND "pair ..." text), not a blanket
 // "everything from the owner skips routing" rule.
 func TestTC152_07_ApproveConsumedButOwnerStatusRoutes(t *testing.T) {
 	dir := t.TempDir()
-	// The owner (1) must be present in the approved-sender store for its "status" command
-	// to route as an ordinary message (DecidePairing step 3: store.Contains(rawSenderID)).
-	// In PRODUCTION this is no longer a gap to work around: assembleTelegramInbound seeds
-	// the owner's own ID into the store automatically at startup in pairing mode (task 159)
-	// — TestTC159_04_OwnerFirstCommandRoutesWithoutPendingExchange (internal/cli) is the
-	// test of record proving that REAL wiring end-to-end, through the actual production
-	// assembly seam, with no manual pre-seed. This package-level fixture cannot call
-	// internal/cli's assembleTelegramInbound directly (this test targets the lower-level
-	// telegram.Adapter/authz.Store wiring in isolation), so it pre-seeds the owner here as
-	// a package-level test convenience — a deliberate simplification to isolate the
-	// per-message/grammar-gated ordering property this test is actually about, not a
-	// workaround papering over a real gap.
 	srv := scriptedServer(t,
-		pairingUpdate{text: "approve 123", senderID: 1}, // consumed by grammar
-		pairingUpdate{text: "status", senderID: 1},      // routes normally
+		pairingUpdate{text: "pair approve 123", senderID: 1}, // consumed by grammar
+		pairingUpdate{text: "status", senderID: 1},           // routes normally
 	)
-	h := newPairingHarness(t, srv, 1, filepath.Join(dir, "approved.json"), "1") // owner pre-approved (test convenience — production auto-seeds this, see task 159)
+	h := newPairingHarness(t, srv, 1, filepath.Join(dir, "approved.json"), "1")
 
-	// (1) approve 123 → consumed, no message.
+	// (1) pair approve 123 -> consumed, no message.
 	if _, ok, err := h.adapter.Next(); err != nil || ok {
-		t.Fatalf("approve 123 Next: ok=%v err=%v, want no message (consumed by grammar)", ok, err)
+		t.Fatalf("pair approve 123 Next: ok=%v err=%v, want no message (consumed by grammar)", ok, err)
 	}
 	if c, _ := h.store.Contains("123"); !c {
-		t.Error("approve 123 did not add 123 to the store")
+		t.Error("pair approve 123 did not add 123 to the store")
 	}
-	// (2) owner "status" → routes normally as MsgStatus (owner is approved, non-grammar text).
+	// (2) owner "status" -> routes normally as MsgStatus (owner is approved, non-grammar text).
 	msg, ok, err := h.adapter.Next()
 	if err != nil {
 		t.Fatalf("status Next: %v", err)
@@ -443,13 +423,12 @@ func TestTC152_07_ApproveConsumedButOwnerStatusRoutes(t *testing.T) {
 	}
 }
 
-// TC-152-07 edge: owner prose starting with "approve" but not approve<numeric-id>-shaped
-// ("approve of this plan") does NOT match the grammar as a valid approval — it is a
-// malformed owner command (consumed, audited malformed), NOT routed as a new goal and NOT
-// a valid approval. This asserts the grammar is structural (verb + numeric arg).
+// TC-152-07 edge: owner prose starting with "pair" ("pair approve of this plan") does NOT
+// match the grammar as a valid approval - it is a malformed owner pairing command
+// (consumed, audited malformed), NOT routed as a new goal and NOT a valid approval.
 func TestTC152_07_OwnerProseNotAValidApproval(t *testing.T) {
 	dir := t.TempDir()
-	srv := scriptedServer(t, pairingUpdate{text: "approve of this plan", senderID: 1})
+	srv := scriptedServer(t, pairingUpdate{text: "pair approve of this plan", senderID: 1})
 	h := newPairingHarness(t, srv, 1, filepath.Join(dir, "approved.json"), "1")
 
 	_, ok, err := h.adapter.Next()
@@ -457,9 +436,8 @@ func TestTC152_07_OwnerProseNotAValidApproval(t *testing.T) {
 		t.Fatalf("Next: %v", err)
 	}
 	if ok {
-		t.Fatal(`"approve of this plan" derived a message, want malformed (consumed)`)
+		t.Fatal(`"pair approve of this plan" derived a message, want malformed (consumed)`)
 	}
-	// It is NOT a valid approval — nothing new added.
 	if h.store.Len() != 1 { // only the seeded owner "1"
 		t.Errorf("store len = %d, want 1 (prose is not a valid approval)", h.store.Len())
 	}
@@ -471,17 +449,13 @@ func TestTC152_07_OwnerProseNotAValidApproval(t *testing.T) {
 // --- TC-152-08 (LOAD-BEARING: restart survival) --------------------------------------
 
 // TC-152-08: an approval made by one adapter/store instance is visible to an
-// independently constructed second instance sharing ONLY the store file path — the crux
-// fix over OpenClaw's non-persistent dmPolicy.
-//
-// Negative control (proves on-disk persistence, not a shared in-memory reference): a
-// second instance pointed at a DIFFERENT (empty) path rejects sender 77 as pending.
+// independently constructed second instance sharing ONLY the store file path.
 func TestTC152_08_ApprovalSurvivesSimulatedRestart(t *testing.T) {
 	dir := t.TempDir()
 	storePath := filepath.Join(dir, "approved.json")
 
 	// Instance #1: drive the owner approve flow to completion.
-	srv1 := scriptedServer(t, pairingUpdate{text: "approve 77", senderID: 1})
+	srv1 := scriptedServer(t, pairingUpdate{text: "pair approve 77", senderID: 1})
 	h1 := newPairingHarness(t, srv1, 1, storePath)
 	if _, ok, err := h1.adapter.Next(); err != nil || ok {
 		t.Fatalf("instance#1 approve Next: ok=%v err=%v", ok, err)
@@ -489,9 +463,9 @@ func TestTC152_08_ApprovalSurvivesSimulatedRestart(t *testing.T) {
 	assertApproved(t, h1.store, "77")
 
 	// Discard instance #1 entirely. Instance #2: a brand-new object graph sharing ONLY the
-	// file path (fresh Load at construction — exactly a restarted process).
+	// file path (fresh Load at construction - exactly a restarted process).
 	srv2 := scriptedServer(t, pairingUpdate{text: "status", senderID: 77})
-	h2 := newPairingHarness(t, srv2, 1, storePath) // Load() reads the persisted approval
+	h2 := newPairingHarness(t, srv2, 1, storePath)
 
 	msg, ok, err := h2.adapter.Next()
 	if err != nil {
@@ -507,7 +481,7 @@ func TestTC152_08_ApprovalSurvivesSimulatedRestart(t *testing.T) {
 	if _, ok, err := h3.adapter.Next(); err != nil {
 		t.Fatalf("negative-control Next: %v", err)
 	} else if ok {
-		t.Fatal("negative control accepted 77 from an empty store — test is not exercising on-disk persistence")
+		t.Fatal("negative control accepted 77 from an empty store - test is not exercising on-disk persistence")
 	}
 }
 

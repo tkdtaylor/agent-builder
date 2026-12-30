@@ -65,9 +65,11 @@ type ContentCandidate struct {
 }
 
 // NewContentCandidate validates and copies attacker-reachable content before it
-// enters executor context.
+// enters executor context. An empty SourceURI denotes direct user input (routed
+// to armor check input rather than armor check fetched); non-empty SourceURIs
+// must use http or https.
 func NewContentCandidate(input ContentInput) (ContentCandidate, error) {
-	sourceURI, err := normalizeRequiredURI(input.SourceURI, ErrBlankSourceURI, ErrUnsupportedSourceURI)
+	sourceURI, err := normalizeOptionalURI(input.SourceURI, ErrUnsupportedSourceURI)
 	if err != nil {
 		return ContentCandidate{}, err
 	}
@@ -304,14 +306,6 @@ func normalizeProvenance(provenance Provenance) Provenance {
 		TaskID:   strings.TrimSpace(provenance.TaskID),
 		Executor: strings.TrimSpace(provenance.Executor),
 	}
-}
-
-func normalizeRequiredURI(raw string, blankErr, unsupportedErr error) (string, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "", blankErr
-	}
-	return normalizeURI(trimmed, unsupportedErr)
 }
 
 func normalizeOptionalURI(raw string, unsupportedErr error) (string, error) {

@@ -78,6 +78,17 @@ func TestContentCandidateEdgeValidation(t *testing.T) {
 		t.Fatalf("TC-001 missing media type = %q, want explicit default", emptyBody.MediaType)
 	}
 
+	directInput, err := ingestion.NewContentCandidate(ingestion.ContentInput{
+		Content:   []byte("direct user message"),
+		MediaType: "text/plain",
+	})
+	if err != nil {
+		t.Fatalf("TC-001 direct user input without SourceURI returned error: %v", err)
+	}
+	if directInput.SourceURI != "" {
+		t.Fatalf("TC-001 directInput.SourceURI = %q, want empty string", directInput.SourceURI)
+	}
+
 	if _, err := ingestion.NewContentCandidate(ingestion.ContentInput{SourceURI: "file:///tmp/payload"}); !errors.Is(err, ingestion.ErrUnsupportedSourceURI) {
 		t.Fatalf("TC-001 unsupported source error = %v, want ErrUnsupportedSourceURI", err)
 	}

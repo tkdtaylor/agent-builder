@@ -9,6 +9,7 @@ import (
 
 	"github.com/tkdtaylor/agent-builder/internal/audit"
 	"github.com/tkdtaylor/agent-builder/internal/runstore"
+	"github.com/tkdtaylor/agent-builder/internal/supervisor"
 )
 
 // This file holds the durable run-journal (ADR 065, task 168) integration: the
@@ -218,6 +219,7 @@ func (o *Orchestrator) HasPendingSubGoalApproval(goalID string) bool {
 // When no pending approval remains, the plan is finalized to a terminal status,
 // projected into StatusRegistry, audited with ActionCompletion, and reported.
 func (o *Orchestrator) ResumeApproval(ctx context.Context, goalID, taskID string, approved bool) error {
+	ctx = supervisor.WithGoalID(ctx, goalID)
 	if o.runStore == nil {
 		return fmt.Errorf("orchestrator: ResumeApproval: no run store configured")
 	}
@@ -536,7 +538,7 @@ func (o *Orchestrator) SweepApprovalTimeouts(ctx context.Context, now time.Time,
 	o.runStoreMu.Unlock()
 
 	for _, esc := range escalations {
-		_ = o.reporter.Report(ctx, fmt.Sprintf(
+		_ = o.reporter.Report(supervisor.WithGoalID(ctx, esc.goalID), fmt.Sprintf(
 			"Approval timeout: goal %q task %q has awaited approval for %s, escalating to human",
 			esc.goalID, esc.taskID, esc.elapsed.Round(time.Second)))
 	}
@@ -555,6 +557,7 @@ func RehydrateInFlight(store runstore.Store) ([]runstore.Record, error) {
 // rec.Attempts. Records paused in StatusAwaitingApproval (or holding unresolved
 // Pending approvals) are refused so a crash-restart never bypasses human approval.
 func (o *Orchestrator) ResumeFromRecord(ctx context.Context, rec runstore.Record) (PlanResult, error) {
+	ctx = supervisor.WithGoalID(ctx, rec.GoalID)
 	if rec.Status == runstore.StatusAwaitingApproval || len(rec.Pending) > 0 {
 		return PlanResult{}, fmt.Errorf("orchestrator: resume goal %q: plan is awaiting human approval", rec.GoalID)
 	}
