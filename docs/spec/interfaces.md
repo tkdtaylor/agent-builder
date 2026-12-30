@@ -1556,29 +1556,12 @@ type Result struct {
 }
 ```
 
-- **Implementors:** `podman.Runner` for the rootless Podman execution-box (ADR 021) and `execsandbox.Runner` for the exec-sandbox block (ADR 035) are production backends wired into the default `agent-builder run` pipeline (runtime selects one based on binary availability); in-process `sandbox.FakeRunner` for tests; `sandboxruntime.Runner` for the retired rented `@anthropic-ai/sandbox-runtime` adapter remains in the tree for reference but is no longer wired into the run pipeline.
+- **Implementors:** `podman.Runner` for the rootless Podman execution-box (ADR 021) and `execsandbox.Runner` for the exec-sandbox block (ADR 035) are production backends wired into the default `agent-builder run` pipeline (runtime selects `execsandbox.Runner` by default per `F-008`, or `podman.Runner` when the execution-box launcher is configured); in-process `sandbox.FakeRunner` is used for tests.
 - **Consumers:** supervisor construction accepts the interface. Dispatch lifecycle code uses the interface when task execution is implemented.
 - **Stability:** governed by ADR 020 and updated with any task that changes contained-run inputs, outputs, or error semantics.
 - **Required behavior:** `Command` is argv-style and must contain a non-blank executable at index 0. `Worktree` is the target repo worktree path mounted or made available to the backend (non-empty, must exist, must be a directory). `Limits` is a typed struct, not a map, and carries wall-clock timeout, memory limit, CPU count, process ID limit, and egress allowlist values. `Result` captures stdout, stderr, and duration. The integer return is the process exit code. A non-zero exit code is returned with nil error when the backend ran the command; non-nil error means adapter/backend failure or invalid request.
 - **Tier value validation (task 164):** `TierBubblewrap`/`TierGvisor` are the only two recognized tier values; `ValidTier` also accepts `""` (backend default). `internal/runtime`'s policy decide gate calls `ValidTier` on the `tier_select` obligation's value before constructing an allowed `gateOutcome`; an unrecognized tier is treated as a fail-closed halt (the request never reaches this seam), matching the fail-closed posture ADR 038 established for the rest of the policy-decide path.
-- **Vault wiring contract (ADR 036, task 066):** `Request.Wiring` carries the vault token-brokering wiring from the trusted host into the box. The **zero-value `RunWiring`** produces empty `wiring.vault_socket`, empty `wiring.injection_mode`, and an empty `run.secret_refs` array — the ADR 035 deferred default, with no behavior change. When populated by `runtime` (only when `AGENT_BUILDER_VAULT_BIN` is set), `Wiring.VaultSocket` is the live vault daemon socket, `Wiring.SecretRefs` are **opaque vault handles** (never plaintext token values), and `Wiring.InjectionMode` is `"proxy"`. The `execsandbox.Runner` maps these onto `wiring.vault_socket`, `run.secret_refs`, and `wiring.injection_mode` in the block's JSON RunRequest; exec-sandbox calls `vault.inject` per handle at spawn time and the egress proxy injects the credential. The raw git/GitHub token values are therefore never present in the RunRequest JSON.
-
-### Concrete backend: `sandboxruntime.Runner`
-
-> **Retained out-of-graph, not in the run pipeline (ADR 021).** This adapter for the rented `@anthropic-ai/sandbox-runtime` (`srt`) backend was removed from the default `agent-builder run` wiring by ADR 021; `internal/runtime` no longer imports it and the `fitness-no-srt` check enforces its absence from the run graph. The interface below is documented for reference only — the live backends are `podman.Runner` and `execsandbox.Runner`.
-
-```go
-type Config struct {
-	CLIPath string
-}
-
-func New(Config) *Runner
-func (r *Runner) Run(sandbox.Request) (sandbox.Result, int, error)
-```
-
-- **Outbound call:** `srt --settings <temp-settings-json> <Command...>` with `cmd.Dir` set to the validated worktree.
-- **Settings contract:** `Limits.EgressAllowlist` is converted from exact `host:port` entries to sandbox-runtime `network.allowedDomains` hostnames; an empty allowlist writes an empty `allowedDomains` list. Filesystem settings allow reads/writes for the worktree, allow writes to temp, deny writes to `.env`, and deny reads from common credential directories.
-- **Failure contract:** invalid command, missing/non-directory worktree, malformed allowlist entries, missing `srt`, settings-file failure, and wall-clock timeout return non-nil adapter errors. A wrapped command that exits non-zero returns that exit code with nil adapter error.
+- **Vault wiring contract (ADR 036, task 066):** `Request.Wiring` carries the vault token-brokering wiring from the trusted host into the box. The **zero-value `RunWiring`** produces empty `wiring.vault_socket`, empty `wiring.injection_mode`, and an empty `run.secret_refs` array (the ADR 035 deferred default, with no behavior change). When populated by `runtime` (only when `AGENT_BUILDER_VAULT_BIN` is set), `Wiring.VaultSocket` is the live vault daemon socket, `Wiring.SecretRefs` are **opaque vault handles** (never plaintext token values), and `Wiring.InjectionMode` is `"proxy"`. The `execsandbox.Runner` maps these onto `wiring.vault_socket`, `run.secret_refs`, and `wiring.injection_mode` in the block's JSON RunRequest; exec-sandbox calls `vault.inject` per handle at spawn time and the egress proxy injects the credential. The raw git/GitHub token values are therefore never present in the RunRequest JSON.
 
 ### Concrete backend: `podman.Runner`
 

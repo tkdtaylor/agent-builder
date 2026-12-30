@@ -717,12 +717,12 @@ run_tc046_01() {
 
     # The bash -x trace will show the GATE_TOOLS_DIR assignment and its use as --gate-tools.
     # Assert the default path substring appears in the trace (non-empty, real default).
-    if ! printf '%s' "$trace_a" | grep -qF 'containment/execution-box/gate-tools'; then
-        tc_fail "${tc}a-default-path" "default gate-tools path 'containment/execution-box/gate-tools' not found in bash -x trace; GATE_TOOLS_DIR may not be resolving correctly; relevant trace lines:\n$(printf '%s' "$trace_a" | grep -E 'GATE_TOOLS|gate.tools|gate_tools' | head -20)"
+    if ! grep -qF 'containment/execution-box/gate-tools' <<< "$trace_a"; then
+        tc_fail "${tc}a-default-path" "default gate-tools path 'containment/execution-box/gate-tools' not found in bash -x trace; GATE_TOOLS_DIR may not be resolving correctly; relevant trace lines:\n$(grep -E 'GATE_TOOLS|gate.tools|gate_tools' <<< "$trace_a" | head -20)"
         ok=0
     fi
 
-    # Part B: set EXEC_BOX_GATE_TOOLS to a known temp path — that value must appear in argv
+    # Part B: set EXEC_BOX_GATE_TOOLS to a known temp path - that value must appear in argv
     local tmpdir_b ev_b test_gate_dir
     tmpdir_b="$(make_probe_stub_dir preflight_ready)"
     ev_b="$(mktemp)"
@@ -746,7 +746,7 @@ run_tc046_01() {
     # The resolved test_gate_dir must appear in the dry-run script state (GATE_TOOLS_DIR)
     # We verify by running with a custom EXEC_BOX_GATE_TOOLS and checking the script
     # accepts it without error. Additionally, verify no empty --gate-tools
-    if printf '%s' "$output_b" | grep -qF -- '--gate-tools ""'; then
+    if grep -qF -- '--gate-tools ""' <<< "$output_b"; then
         tc_fail "${tc}b" "output contains '--gate-tools \"\"' even with EXEC_BOX_GATE_TOOLS set; output:\n$output_b"
         ok=0
     fi
@@ -765,21 +765,21 @@ run_tc046_01() {
     rm -f "$ev_trace"
 
     # The bash -x trace will show the expanded value of GATE_TOOLS_DIR
-    if ! printf '%s' "$trace_out" | grep -qF "$test_gate_dir"; then
-        tc_fail "${tc}b" "EXEC_BOX_GATE_TOOLS value '$test_gate_dir' not found in script trace; check GATE_TOOLS_DIR expansion; trace:\n$(printf '%s' "$trace_out" | grep -E 'GATE_TOOLS|gate.tools' | head -20)"
+    if ! grep -qF "$test_gate_dir" <<< "$trace_out"; then
+        tc_fail "${tc}b" "EXEC_BOX_GATE_TOOLS value '$test_gate_dir' not found in script trace; check GATE_TOOLS_DIR expansion; trace:\n$(grep -E 'GATE_TOOLS|gate.tools' <<< "$trace_out" | head -20)"
         ok=0
     fi
 
     [ "$ok" -eq 1 ] && tc_pass "$tc"
 }
 
-# ─── TC-046-02: AGENT_BUILDER_PUBLISH_REMOTE threading and SKIP-when-unset ────
+# --- TC-046-02: AGENT_BUILDER_PUBLISH_REMOTE threading and SKIP-when-unset ----
 
 run_tc046_02() {
     local tc="TC-046-02"
     local ok=1
 
-    # Part A: AGENT_BUILDER_PUBLISH_REMOTE set — must appear in argv for 034 and 032
+    # Part A: AGENT_BUILDER_PUBLISH_REMOTE set - must appear in argv for 034 and 032
     # (only verifiable via bash -x trace since dry-run doesn't exec the argv)
     local tmpdir_a ev_a test_remote
     tmpdir_a="$(make_probe_stub_dir preflight_ready)"
@@ -797,8 +797,8 @@ run_tc046_02() {
     rm -f "$ev_a"
 
     # The trace must show the remote value in env setup for run_probe 034/032
-    if ! printf '%s' "$trace_a" | grep -qF "$test_remote"; then
-        tc_fail "${tc}a" "AGENT_BUILDER_PUBLISH_REMOTE value not found in script trace for 034/032; trace excerpt:\n$(printf '%s' "$trace_a" | grep -E 'PUBLISH_REMOTE|034|032' | head -20)"
+    if ! grep -qF "$test_remote" <<< "$trace_a"; then
+        tc_fail "${tc}a" "AGENT_BUILDER_PUBLISH_REMOTE value not found in script trace for 034/032; trace excerpt:\n$(grep -E 'PUBLISH_REMOTE|034|032' <<< "$trace_a" | head -20)"
         ok=0
     fi
 

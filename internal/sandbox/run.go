@@ -71,7 +71,7 @@ var HostSecretEnvNames = []string{
 // ShellQuote returns a POSIX /bin/sh-safe token for s. Tokens consisting solely
 // of safe ASCII characters are returned verbatim for readable payloads; all
 // other tokens (including empty strings) are single-quoted with embedded single
-// quotes escaped as '\''.
+// quotes escaped as '\”.
 func ShellQuote(s string) string {
 	if s == "" {
 		return "''"

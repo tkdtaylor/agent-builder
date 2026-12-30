@@ -171,14 +171,15 @@ func TestTC197_05_SpecAndDocReconciliation(t *testing.T) {
 			if readErr != nil {
 				t.Fatalf("TC-197-05(f): read %s: %v", specPath, readErr)
 			}
-			stripped := stripFencedCodeBlocks197(string(rawBytes))
+			fencedStripped := stripFencedCodeBlocks197(string(rawBytes))
+			linkStripped := stripInlineCodeSpans197(fencedStripped)
 			specDir := filepath.Dir(specPath)
 			relSpec, relErr := filepath.Rel(root, specPath)
 			if relErr != nil {
 				relSpec = specPath
 			}
 
-			for _, m := range mdLinkRe.FindAllStringSubmatch(stripped, -1) {
+			for _, m := range mdLinkRe.FindAllStringSubmatch(linkStripped, -1) {
 				target := strings.TrimSpace(m[1])
 				if target == "" ||
 					strings.HasPrefix(target, "#") ||
@@ -201,7 +202,7 @@ func TestTC197_05_SpecAndDocReconciliation(t *testing.T) {
 				checkedLinks++
 			}
 
-			for _, m := range taskMetaRe.FindAllStringSubmatch(stripped, -1) {
+			for _, m := range taskMetaRe.FindAllStringSubmatch(fencedStripped, -1) {
 				taskRel := strings.TrimSpace(m[1])
 				resolved := filepath.Join(root, filepath.FromSlash(taskRel))
 				if strings.HasPrefix(taskRel, "../") {
@@ -301,4 +302,10 @@ func stripFencedCodeBlocks197(md string) string {
 		}
 	}
 	return out.String()
+}
+
+var inlineCodeSpan197Re = regexp.MustCompile("`[^`\\n]+`")
+
+func stripInlineCodeSpans197(md string) string {
+	return inlineCodeSpan197Re.ReplaceAllString(md, "CODE")
 }

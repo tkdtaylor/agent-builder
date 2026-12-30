@@ -505,12 +505,18 @@ func TestTC197_04_ControlPlaneBinaryE2E(t *testing.T) {
 		})
 
 		tg.enqueuePlaintext(10, 42, 0, "general-task: summarize telegram fleet health")
+		confirmPost := tg.awaitPost(t, "telegram confirm prompt")
+		if confirmPost.ChatID != "42" || !strings.Contains(confirmPost.WireText, "confirm ") {
+			t.Fatalf("TC-197-04 (orchestrate telegram): unexpected confirm post %+v", confirmPost)
+		}
+
+		tg.enqueuePlaintext(11, 42, confirmPost.MessageID, "confirm")
 		approvalPost := tg.awaitPost(t, "telegram plan approval prompt")
 		if approvalPost.ChatID != "42" || !strings.Contains(approvalPost.WireText, "Approve?") {
 			t.Fatalf("TC-197-04 (orchestrate telegram): unexpected approval post %+v", approvalPost)
 		}
 
-		tg.enqueuePlaintext(11, 42, approvalPost.MessageID, "approve")
+		tg.enqueuePlaintext(12, 42, approvalPost.MessageID, "approve")
 		postA := tg.awaitPost(t, "telegram completion post #1")
 		postB := tg.awaitPost(t, "telegram completion post #2")
 		combined := postA.WireText + "\n" + postB.WireText
