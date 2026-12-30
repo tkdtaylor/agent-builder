@@ -70,6 +70,7 @@ type RegistryEntry struct {
 	SecretRef      string        // which vault secret to resolve (never the secret itself)
 	Budget         QuotaBudget   // configured cap over a rolling window, or zero for unlimited
 	Usage          int           // running tally against Budget
+	WindowStart    time.Time     // start timestamp of the active rolling Budget.Window
 	Availability   Availability  // available or exhausted-until ResetAt
 }
 

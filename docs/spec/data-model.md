@@ -24,7 +24,7 @@ it produces or mutates live in files outside the process and are owned as follow
 | RunRecord | `internal/supervisor` (single mutex-guarded host-side writer per run) | `0600` NDJSON file at the configured `RunRecordPath` | [Wire / interchange formats](#wire--interchange-formats) below |
 | Task `**Status:**` markers | `tasksource.StatusWriter` (constrained single-line mutation) | The target repo's `docs/tasks/*.md` files | [In-memory state -> Task Source](#state-task-source) (`WritableStatus`) |
 | Audit chain | the external **audit-trail block**, appended via mutex-serialized `audit.BlockSink` | `0600` JSONL hash chain at the configured logfile; the block owns the on-disk format | [In-memory state -> Audit Sink Seam](#state-audit-sink-seam) |
-| Router quota state | `internal/router` (`SaveState` / `MergeAndSaveState`) | `0600` JSON map of entry `usage`, `status`, and `reset_at` written atomically (temp-file + `fsync` + `os.Rename`) at `AGENT_BUILDER_ROUTER_STATE_PATH` | [In-memory state -> Executor Registry](#state-executor-registry) |
+| Router quota state | `internal/router` (`SaveState` / `MergeAndSaveState`) | `0600` JSON map of entry `usage`, `window_start`, `status`, and `reset_at` written atomically (temp-file + `fsync` + `os.Rename`) at `AGENT_BUILDER_ROUTER_STATE_PATH` | [In-memory state -> Executor Registry](#state-executor-registry) |
 
 agent-builder holds only the **typed writer seam** for each — never a schema it owns.
 A new durable artifact (a real datastore, an index, a cache) would be documented here
@@ -172,12 +172,13 @@ Endpoint         string             base URL the harness points at (cloud API or
 SecretRef        string             which vault secret to resolve (NOT the secret itself)
 Budget           registry.QuotaBudget    configured cap over a rolling window, or zero for unlimited
 Usage            int                running tally against Budget
+WindowStart      time.Time          start timestamp of the active rolling Budget.Window
 Availability     registry.Availability   available or exhausted-until ResetAt
 ```
 
 - **Identity:** `ID` is the stable registry key.
-- **Lifecycle:** parsed from environment by `LoadFromEnv` at runtime startup; populated entries are registered into the Catalog.
-- **Relationships:** `SecretRef` names a secret resolved by the vault at dispatch time (never stored in plaintext). `Availability` is mutable state owned by the router and updated as quota signals arrive.
+- **Lifecycle:** parsed from environment by `LoadFromEnv` (in deterministic sorted ID order across custom and well-known entries) at runtime startup; populated entries are registered into the Catalog.
+- **Relationships:** `SecretRef` names a secret resolved by the vault or `SecretSource` at dispatch time (never stored in plaintext). `Usage`, `WindowStart`, and `Availability` are mutable state owned by the router and updated as dispatches and quota signals arrive.
 
 #### Value: `registry.HarnessDriver`
 
@@ -365,6 +366,7 @@ RouterStatePath string           optional 0600 JSON router quota state path (ato
 AuditSink       audit.Sink       optional shared audit.Sink injected by orchestrate/daemon (non-sealing worker view)
 RunTimeout      time.Duration    explicit wall-clock bound for one supervisor run
 MaxAttempts     int              non-negative retry attempt bound
+MaxAttemptsSet  bool             true when MaxAttempts was explicitly configured (preserving MaxAttempts == 0)
 PublishRemote   string           git remote name or URL used for branch push
 GitCLI          string           git executable path/name; blank environment defaults to git
 GitHubCLI       string           gh executable path/name; blank environment defaults to gh

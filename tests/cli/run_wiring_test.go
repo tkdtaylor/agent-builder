@@ -115,6 +115,7 @@ func TestRunConfigFailures(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := newRunFixture(t, "ready")
 			env := fixture.env()
+			env["HOME"] = t.TempDir()
 			delete(env, tc.unset)
 
 			stdout, stderr, code := runBinaryExactEnv(t, binary, env, "run")
@@ -559,6 +560,7 @@ func filteredBaseEnv() []string {
 		runtimewiring.EnvGitToken:        {},
 		runtimewiring.EnvGitHubToken:     {},
 		"ANTHROPIC_API_KEY":              {},
+		"CLAUDE_CODE_OAUTH_TOKEN":        {},
 	}
 	filtered := []string{}
 	for _, entry := range os.Environ() {
