@@ -90,7 +90,7 @@ func TestTC168_01_PlanAdmissionPersistsRecord(t *testing.T) {
 		runtime.Config{},
 		orchestrator.WithRunStore(store),
 		orchestrator.WithAuditSink(audit.NewFakeSink()),
-		// default requireApproval=true → pause, no dispatch → Record stays Running.
+		// default requireApproval=true -> pauseForApproval persists StatusAwaitingApproval.
 	)
 	if _, err := o.Handle(context.Background(), supervisor.Task{ID: "g1", Spec: "build the API"}); err != nil {
 		t.Fatalf("Handle: %v", err)
@@ -100,8 +100,8 @@ func TestTC168_01_PlanAdmissionPersistsRecord(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("Load(g1) = ok=%v err=%v, want a persisted record", ok, err)
 	}
-	if rec.Status != runstore.StatusRunning {
-		t.Errorf("Status = %q, want %q", rec.Status, runstore.StatusRunning)
+	if rec.Status != runstore.StatusAwaitingApproval {
+		t.Errorf("Status = %q, want %q", rec.Status, runstore.StatusAwaitingApproval)
 	}
 	if rec.Goal != "build the API" {
 		t.Errorf("Goal = %q, want %q", rec.Goal, "build the API")

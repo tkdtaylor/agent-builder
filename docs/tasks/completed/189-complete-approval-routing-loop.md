@@ -2,7 +2,7 @@
 
 **Project:** agent-builder
 **Created:** 2026-12-30
-**Status:** ready
+**Status:** completed
 **Model tier:** deep
 
 ## Goal
@@ -48,10 +48,10 @@ Both human approval gates are currently dead-ended on live `orchestrate` and `da
 
 ## Acceptance criteria
 
-- [ ] [REQ-189-01] TC-189-01: 2-token and 3-token `approve`/`deny` parse cleanly; invalid arities return `ErrMalformedInput`.
-- [ ] [REQ-189-02] TC-189-02/03/05: Live `runControlLoop` routes both plan-level and sub-goal approvals end to end, does not wedge `MAX_GOALS` on parked approvals, and sweeps idle approval timeouts.
-- [ ] [REQ-189-03] TC-189-03/04/06: `pauseForApproval` records `StatusAwaitingApproval`, `ConfirmAndPlanToCompletion` preserves `PendingApproval` without burning retries, and `ResumeApproval` drives remaining siblings to completion (or finalizes failure on `deny`).
-- [ ] [REQ-189-04] TC-189-07: `-race` tests and `make check` pass.
+- [x] [REQ-189-01] TC-189-01: 2-token and 3-token `approve`/`deny` parse cleanly; invalid arities return `ErrMalformedInput`.
+- [x] [REQ-189-02] TC-189-02/03/05: Live `runControlLoop` routes both plan-level and sub-goal approvals end to end, does not wedge `MAX_GOALS` on parked approvals, and sweeps idle approval timeouts.
+- [x] [REQ-189-03] TC-189-03/04/06: `pauseForApproval` records `StatusAwaitingApproval`, `ConfirmAndPlanToCompletion` preserves `PendingApproval` without burning retries, and `ResumeApproval` drives remaining siblings to completion (or finalizes failure on `deny`).
+- [x] [REQ-189-04] TC-189-07: `-race` tests and `make check` pass.
 
 ## Verification plan
 

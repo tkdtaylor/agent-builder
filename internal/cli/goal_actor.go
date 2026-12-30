@@ -47,6 +47,13 @@ type goalActor struct {
 	// teardown).
 	shutdown <-chan struct{}
 
+	admitMu          sync.Mutex
+	initialAdmitHeld bool
+	manageAdmit      bool
+
+	beginDone  <-chan struct{}
+	handleDone <-chan struct{}
+
 	// amendSeq is the monotonic amendment counter for THIS goal. Each MsgInfo on an
 	// already-dispatched goal increments it to derive a collision-free `G/amend-N`
 	// ID (TC-115-04/06: amend-1, amend-2, ...). It is touched only by the single
@@ -78,6 +85,36 @@ func (a *goalActor) foldInfo(info []string) supervisor.Task {
 	return a.goal
 }
 
+// releaseInitialAdmit releases the initial active-compute admission slot acquired
+// by runGoalActor (if still held) so a parked actor awaiting human input never
+// blocks MAX_GOALS intake. Safe to call multiple times and across goroutines.
+func (a *goalActor) releaseInitialAdmit() {
+	a.admitMu.Lock()
+	held := a.initialAdmitHeld
+	a.initialAdmitHeld = false
+	a.admitMu.Unlock()
+	if held && a.admit != nil {
+		<-a.admit
+	}
+}
+
+// reacquireInitialAdmit re-acquires an admission slot before active planning/dispatch
+// resumes after an interactive pause, honoring context cancellation.
+func (a *goalActor) reacquireInitialAdmit(ctx context.Context) bool {
+	if !a.manageAdmit || a.admit == nil {
+		return true
+	}
+	select {
+	case a.admit <- struct{}{}:
+		a.admitMu.Lock()
+		a.initialAdmitHeld = true
+		a.admitMu.Unlock()
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
 // runGoalActor is the goal-actor entry the control loop spawns per new-goal. It
 // acquires the goal-admission slot, then runs Handle while concurrently draining
 // the mailbox so an info/cancel that arrives during the goal's life is processed at
@@ -104,18 +141,20 @@ func (oc orchestrateConfig) runGoalActor(ctx context.Context, goal supervisor.Ta
 			oc.registry.SetState(goal.ID, orchestrator.StateFailed)
 			return
 		}
-		defer func() { <-admit }()
 
 		mailbox, _ := mailboxes.Lookup(goal.ID)
 		a := &goalActor{
-			oc:        oc,
-			goal:      goal,
-			mailbox:   mailbox,
-			mailboxes: mailboxes,
-			admit:     admit,
-			wg:        wg,
-			shutdown:  shutdown,
+			oc:               oc,
+			goal:             goal,
+			mailbox:          mailbox,
+			mailboxes:        mailboxes,
+			admit:            admit,
+			wg:               wg,
+			shutdown:         shutdown,
+			initialAdmitHeld: true,
+			manageAdmit:      true,
 		}
+		defer a.releaseInitialAdmit()
 		a.run(ctx)
 	}()
 }
@@ -124,8 +163,11 @@ func (oc orchestrateConfig) runGoalActor(ctx context.Context, goal supervisor.Ta
 // while a sibling goroutine drains the command mailbox at checkpoint boundaries
 // (apply-info-at-checkpoint).
 func (a *goalActor) run(ctx context.Context) {
+	beginDone := make(chan struct{})
 	handleDone := make(chan struct{})
 	confirmChan := make(chan struct{})
+	a.beginDone = beginDone
+	a.handleDone = handleDone
 
 	var drainWG sync.WaitGroup
 	if a.mailbox != nil {
@@ -143,12 +185,21 @@ func (a *goalActor) run(ctx context.Context) {
 	if err := a.oc.orch.BeginGoal(ctx, initGoal); err != nil {
 		_ = err // registry state will be set to StateFailed inside BeginGoal
 	}
+	st, ok := a.oc.registry.Get(gid)
+	clarifying := ok && st.State == orchestrator.StateClarifying
+	close(beginDone)
 
 	// Check if the goal was paused in StateClarifying
-	st, ok := a.oc.registry.Get(gid)
-	if ok && st.State == orchestrator.StateClarifying {
+	if clarifying {
+		a.releaseInitialAdmit()
 		select {
 		case <-confirmChan:
+			if !a.reacquireInitialAdmit(ctx) {
+				a.oc.registry.SetState(gid, orchestrator.StateFailed)
+				close(handleDone)
+				drainWG.Wait()
+				return
+			}
 			// Proceed to planning/dispatching on the augmented goal.
 			if _, err := a.oc.orch.ConfirmAndPlan(ctx, a.snapshotGoal()); err != nil {
 				_ = err
@@ -166,6 +217,7 @@ func (a *goalActor) run(ctx context.Context) {
 	// linger on drain even though the control loop never cancels ctx (task 147) - a
 	// live/interactive source leaves shutdown open, so only cancellation ends it.
 	if st, ok := a.oc.registry.Get(gid); ok && st.State == orchestrator.StateConversing {
+		a.releaseInitialAdmit()
 		select {
 		case <-ctx.Done():
 		case <-a.shutdown:
@@ -173,21 +225,18 @@ func (a *goalActor) run(ctx context.Context) {
 		a.oc.orch.EndConversation(gid)
 	}
 
+	// Release the active-compute admission slot before entering any post-handle
+	// approval linger so parked approvals never block MAX_GOALS intake (task 189).
+	a.releaseInitialAdmit()
 	close(handleDone)
 	drainWG.Wait()
 }
 
 // drainCommands reads the goal's mailbox and processes each command at a checkpoint.
 // While Handle is still running (before handleDone) it blocks on the mailbox. Once
-// Handle returns, it inspects the goal's lifecycle: if the goal is AwaitingApproval
-// (a pending plan held in the store) it keeps draining until the context is
-// cancelled or a cancel lands; otherwise it makes a final non-blocking sweep and
-// returns (the goal is terminal — no further checkpoint).
+// Handle returns, it inspects the goal's lifecycle: if the goal has a pending plan
+// or sub-goal approval it keeps draining until resolved, cancelled, or shutdown.
 func (a *goalActor) drainCommands(ctx context.Context, handleDone <-chan struct{}, confirmChan chan struct{}) {
-	// While Handle is still running the actor keeps draining regardless of shutdown:
-	// a goal actively planning/dispatching has in-flight work, and an info arriving
-	// now must still be queued/amended (shutdown only stops a POST-handle lingering
-	// AwaitingApproval drain — see drainPostHandle).
 	for {
 		select {
 		case msg := <-a.mailbox:
@@ -201,41 +250,63 @@ func (a *goalActor) drainCommands(ctx context.Context, handleDone <-chan struct{
 	}
 }
 
-// drainPostHandle runs after Handle has returned. If the goal is AwaitingApproval it
-// keeps the drain loop alive (folding info, re-soliciting) until the context is
-// cancelled — so an info that arrives while the goal is paused at the approval
-// checkpoint is still applied. Otherwise (the goal dispatched or failed — no further
-// checkpoint) it makes a single non-blocking sweep so an info buffered just before
-// Handle returned is still folded as an amendment, then returns.
+func (a *goalActor) hasPendingApproval() bool {
+	if a.oc.orch == nil {
+		return false
+	}
+	gid := a.goalID()
+	return a.oc.orch.HasPendingPlan(gid) || a.oc.orch.HasPendingSubGoalApproval(gid)
+}
+
+func approvalSweepInterval(timeout time.Duration) time.Duration {
+	interval := timeout / 2
+	if interval < 5*time.Millisecond {
+		interval = 5 * time.Millisecond
+	}
+	if interval > 30*time.Second {
+		interval = 30 * time.Second
+	}
+	return interval
+}
+
+// drainPostHandle runs after Handle has returned. While either a plan-level or
+// sub-goal-level approval is pending, it keeps the drain loop alive (folding info,
+// re-soliciting, processing approve/deny, and periodically sweeping overdue
+// approval timeouts) until resolved, cancelled, or shutdown.
 func (a *goalActor) drainPostHandle(ctx context.Context) {
-	if a.oc.orch.HasPendingPlan(a.goalID()) {
-		// AwaitingApproval: keep draining until shutdown / cancellation. The
-		// fold-on-approve itself is driven by an approval message (L6/operator); here
-		// the actor surfaces each arriving info with the solicitation and queues it for
-		// the eventual fold. On shutdown / cancellation, a final non-blocking sweep
-		// applies anything still buffered before exit so an info delivered just before
-		// shutdown is not dropped.
-		for {
-			select {
-			case msg := <-a.mailbox:
-				a.handleCommand(ctx, msg, nil)
-			case <-ctx.Done():
-				a.sweep(ctx)
-				return
-			case <-a.shutdown:
-				a.sweep(ctx)
-				return
-			}
+	if !a.hasPendingApproval() {
+		// Terminal goal: one non-blocking sweep of anything still buffered.
+		a.sweep(ctx)
+		return
+	}
+
+	var tickerCh <-chan time.Time
+	if a.oc.approvalTimeout > 0 && a.oc.orch != nil {
+		ticker := time.NewTicker(approvalSweepInterval(a.oc.approvalTimeout))
+		defer ticker.Stop()
+		tickerCh = ticker.C
+	}
+
+	for a.hasPendingApproval() {
+		select {
+		case msg := <-a.mailbox:
+			a.handleCommand(ctx, msg, nil)
+		case <-tickerCh:
+			a.oc.orch.SweepApprovalTimeouts(ctx, time.Now().UTC(), a.oc.approvalTimeout)
+		case <-ctx.Done():
+			a.sweep(ctx)
+			return
+		case <-a.shutdown:
+			a.sweep(ctx)
+			return
 		}
 	}
-	// Terminal goal: one non-blocking sweep of anything still buffered.
 	a.sweep(ctx)
 }
 
 // sweep applies every command currently buffered in the mailbox, non-blocking. It is
-// the final pass that guarantees an info delivered just before the actor stops
-// (terminal goal, shutdown, or context cancellation) is still folded rather than
-// dropped.
+// the final pass that guarantees an info or approval delivered just before the actor
+// stops (terminal goal, shutdown, or context cancellation) is still processed.
 func (a *goalActor) sweep(ctx context.Context) {
 	for {
 		select {
@@ -249,8 +320,8 @@ func (a *goalActor) sweep(ctx context.Context) {
 
 // handleCommand dispatches one mailbox command. MsgInfo applies
 // apply-info-at-checkpoint (task 115); MsgCancel tears down the goal's in-flight
-// workers (task 116). An unknown kind is ignored (the router already rejected
-// malformed input upstream).
+// workers (task 116); MsgConfirm advances StateClarifying; MsgApprove/MsgDeny resolve
+// plan-level (empty TaskID) or sub-goal-level (non-empty TaskID) approval gates.
 func (a *goalActor) handleCommand(ctx context.Context, msg supervisor.Message, confirmChan chan struct{}) {
 	switch msg.Kind {
 	case supervisor.MsgInfo:
@@ -267,33 +338,90 @@ func (a *goalActor) handleCommand(ctx context.Context, msg supervisor.Message, c
 
 	// On-check approval-timeout sweep (ADR 065, task 171): every processed command
 	// is an opportunity to escalate any pending approval that has now waited past
-	// AGENT_BUILDER_APPROVAL_TIMEOUT. Reusing the command-drain path (rather than a
-	// new poll loop) keeps the sweep on the existing single control goroutine. A zero
-	// timeout (unset in a direct-constructed test config) or nil orchestrator skips it.
+	// AGENT_BUILDER_APPROVAL_TIMEOUT.
 	if a.oc.approvalTimeout > 0 && a.oc.orch != nil {
 		a.oc.orch.SweepApprovalTimeouts(ctx, time.Now().UTC(), a.oc.approvalTimeout)
 	}
 }
 
-// applyApproval resolves a paused sub-goal by routing the operator's approve/deny
-// decision to Orchestrator.ResumeApproval (ADR 065, task 171), mirroring
-// applyConfirm's wiring shape. A ResumeApproval error is reported, not fatal.
+func (a *goalActor) waitBeginSettled(ctx context.Context) {
+	if a.beginDone == nil {
+		return
+	}
+	select {
+	case <-a.beginDone:
+	case <-ctx.Done():
+	}
+}
+
+func (a *goalActor) waitHandleSettled(ctx context.Context) {
+	if a.handleDone == nil {
+		return
+	}
+	select {
+	case <-a.handleDone:
+	case <-ctx.Done():
+	}
+}
+
+// applyApproval resolves either a plan-level AwaitingApproval pause (taskID == "")
+// via Orchestrator.ResumeWithFold, or a sub-goal require_approval pause (taskID != "")
+// via Orchestrator.ResumeApproval (ADR 065, ADR 067, tasks 171 and 189).
 func (a *goalActor) applyApproval(ctx context.Context, taskID string, approved bool) {
 	gid := a.goalID()
-	if err := a.oc.orch.ResumeApproval(ctx, gid, taskID, approved); err != nil {
-		verb := "approve"
-		if !approved {
-			verb = "deny"
+	a.waitHandleSettled(ctx)
+
+	a.releaseInitialAdmit()
+	if a.manageAdmit && a.admit != nil {
+		select {
+		case a.admit <- struct{}{}:
+			defer func() { <-a.admit }()
+		case <-ctx.Done():
+			return
 		}
+	}
+
+	verb := "approve"
+	if !approved {
+		verb = "deny"
+	}
+
+	if taskID == "" {
+		pendingInfo := a.oc.registry.PendingInfo(gid)
+		currentGoal := a.snapshotGoal()
+		res, err := a.oc.orch.ResumeWithFold(ctx, orchestrator.Approval{
+			From:     "operator",
+			To:       "orchestrator",
+			GoalID:   gid,
+			Approved: approved,
+		}, currentGoal)
+		if err != nil {
+			a.oc.report(ctx, fmt.Sprintf("%s for goal %q failed: %v", verb, gid, err))
+			return
+		}
+		if approved && len(pendingInfo) > 0 {
+			currentGoal = a.foldInfo(pendingInfo)
+		}
+		if approved && a.oc.goalMaxAttempts > 1 && !res.HasPendingApproval() && res.HasTerminalFailure() && ctx.Err() == nil {
+			if _, rerr := a.oc.orch.ContinueAfterResumeFailure(ctx, currentGoal, res, a.oc.goalMaxAttempts); rerr != nil {
+				_ = rerr
+			}
+		}
+		return
+	}
+
+	if err := a.oc.orch.ResumeApproval(ctx, gid, taskID, approved); err != nil {
 		a.oc.report(ctx, fmt.Sprintf("%s for goal %q task %q failed: %v", verb, gid, taskID, err))
 	}
 }
 
 func (a *goalActor) applyConfirm(ctx context.Context, confirmChan chan struct{}) {
+	a.waitBeginSettled(ctx)
 	gid := a.goalID()
 	st, ok := a.oc.registry.Get(gid)
 	if ok && st.State == orchestrator.StateClarifying {
 		if confirmChan != nil {
+			a.oc.registry.SetState(gid, orchestrator.StatePlanning)
 			select {
 			case <-confirmChan:
 				// already closed

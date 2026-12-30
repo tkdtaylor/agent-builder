@@ -894,7 +894,7 @@ func runControlLoop(ctx context.Context, oc orchestrateConfig) error {
 			oc.routeNewGoal(ctx, msg.Goal, mailboxes, admit, &wg, shutdown)
 		case supervisor.MsgStatus:
 			oc.routeStatus(ctx, msg.GoalID)
-		case supervisor.MsgInfo, supervisor.MsgCancel, supervisor.MsgConfirm:
+		case supervisor.MsgInfo, supervisor.MsgCancel, supervisor.MsgConfirm, supervisor.MsgApprove, supervisor.MsgDeny:
 			oc.routeCommand(ctx, msg, mailboxes)
 		default:
 			oc.report(ctx, fmt.Sprintf("ignored message of unknown kind: %v", msg.Kind))
@@ -902,7 +902,7 @@ func runControlLoop(ctx context.Context, oc orchestrateConfig) error {
 	}
 
 	// Source exhausted (or hard error): signal lingering AwaitingApproval actors to
-	// stop draining, then join. An in-flight dispatch is NOT interrupted — it finishes
+	// stop draining, then join. An in-flight dispatch is NOT interrupted - it finishes
 	// as-is (task 116 owns teardown).
 	close(shutdown)
 	wg.Wait()
@@ -910,7 +910,7 @@ func runControlLoop(ctx context.Context, oc orchestrateConfig) error {
 }
 
 // routeNewGoal handles a MsgNewGoal: create the goal's command mailbox, register it
-// Queued, then spawn the goal actor (register-then-start ordering — ADR 054 §6 race
+// Queued, then spawn the goal actor (register-then-start ordering - ADR 054 §6 race
 // surface (b): the mailbox and registry entry exist before the actor starts, so an
 // info/cancel arriving at actor startup is delivered, not lost).
 func (oc orchestrateConfig) routeNewGoal(ctx context.Context, goal supervisor.Task, mailboxes *commandMailboxes, admit chan struct{}, wg *sync.WaitGroup, shutdown <-chan struct{}) {
@@ -925,9 +925,9 @@ func (oc orchestrateConfig) routeNewGoal(ctx context.Context, goal supervisor.Ta
 	// Per-goal cancel context (ADR 054 §5, task 116): derive ONE context.WithCancel
 	// per goal from the control-loop ctx and register its CancelFunc BEFORE spawning
 	// the actor (register-then-start), so a `cancel <goalID>` that races actor startup
-	// still finds a cancel handle. The derived ctx threads through the actor → Handle
-	// → dispatchPlan → runtime.Run → Supervisor.Run to the run-loop's ctx.Done() arm,
-	// so cancelling it tears down ONLY this goal's in-flight workers — siblings derive
+	// still finds a cancel handle. The derived ctx threads through the actor -> Handle
+	// -> dispatchPlan -> runtime.Run -> Supervisor.Run to the run-loop's ctx.Done() arm,
+	// so cancelling it tears down ONLY this goal's in-flight workers - siblings derive
 	// independent contexts from the same parent (no blast radius).
 	goalCtx, cancel := context.WithCancel(ctx)
 	oc.registry.SetCancelFunc(goal.ID, cancel)
@@ -954,9 +954,9 @@ func (oc orchestrateConfig) routeStatus(ctx context.Context, goalID string) {
 	oc.report(ctx, fmt.Sprintf("status: goal %q (handler pending task 114)", goalID))
 }
 
-// routeCommand dispatches a MsgInfo/MsgCancel/MsgConfirm to the addressed goal's command
-// mailbox. An unknown goalID (no mailbox) yields a graceful "no such goal" report —
-// never a panic, and no mailbox is created for the unknown goal (ADR 054 §2).
+// routeCommand dispatches a MsgInfo/MsgCancel/MsgConfirm/MsgApprove/MsgDeny to the
+// addressed goal's command mailbox. An unknown goalID (no mailbox) yields a graceful
+// "no such goal" report - never a panic, and no mailbox is created for the unknown goal (ADR 054 §2).
 func (oc orchestrateConfig) routeCommand(ctx context.Context, msg supervisor.Message, mailboxes *commandMailboxes) {
 	if mailboxes.deliver(msg) {
 		return

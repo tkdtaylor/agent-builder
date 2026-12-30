@@ -30,21 +30,25 @@ func isParseError(err error) bool {
 //
 // Grammar (one message per line / call):
 //
-//	<bare line>            → MsgNewGoal (the line is the goal Spec)
-//	status                 → MsgStatus, GoalID="" (fleet)
-//	status <goalID>        → MsgStatus, GoalID=<goalID>
-//	info <goalID> <text>   → MsgInfo, GoalID=<goalID>, Text=<text>
-//	cancel <goalID>        → MsgCancel, GoalID=<goalID>
-//	confirm <goalID>       → MsgConfirm, GoalID=<goalID>
+//	<bare line>                    -> MsgNewGoal (the line is the goal Spec)
+//	status                         -> MsgStatus, GoalID="" (fleet)
+//	status <goalID>                -> MsgStatus, GoalID=<goalID>
+//	info <goalID> <text>           -> MsgInfo, GoalID=<goalID>, Text=<text>
+//	cancel <goalID>                -> MsgCancel, GoalID=<goalID>
+//	confirm <goalID>               -> MsgConfirm, GoalID=<goalID>
+//	approve <goalID>               -> MsgApprove, GoalID=<goalID>, TaskID="" (plan-level)
+//	approve <goalID> <taskID>      -> MsgApprove, GoalID=<goalID>, TaskID=<taskID> (sub-goal)
+//	deny <goalID>                  -> MsgDeny, GoalID=<goalID>, TaskID="" (plan-level)
+//	deny <goalID> <taskID>         -> MsgDeny, GoalID=<goalID>, TaskID=<taskID> (sub-goal)
 //
 // A control verb with a missing required argument (e.g. `cancel` with no goalID,
 // `info goal-7` with no text) is a malformed control line: it does NOT silently
-// become a new-goal and does NOT panic — Next surfaces a parse error for that line
+// become a new-goal and does NOT panic - Next surfaces a parse error for that line
 // (the control loop reports it and continues). EOF / no-more-input returns
 // ok=false, nil error, on which the control plane drains and exits.
 //
 // AGENT_BUILDER_GOAL_SPEC, when set, is delivered as the first message (a single
-// MsgNewGoal) before any stdin line — preserving the single-goal env path the
+// MsgNewGoal) before any stdin line - preserving the single-goal env path the
 // validation harness uses. The new goal's ID comes from AGENT_BUILDER_GOAL_ID
 // (default "goal") and Repo from AGENT_BUILDER_GOAL_REPO, matching the prior
 // envGoalSource contract.
@@ -83,7 +87,7 @@ func (s *envMessageSource) init() {
 }
 
 // Next returns the next typed message. It is called only by the single control-loop
-// goroutine (no concurrent Next() races — ADR 054 §1); the mutex guards the lazy
+// goroutine (no concurrent Next() races - ADR 054 §1); the mutex guards the lazy
 // init + scanner state defensively.
 func (s *envMessageSource) Next() (supervisor.Message, bool, error) {
 	s.mu.Lock()
@@ -122,10 +126,10 @@ func (s *envMessageSource) Next() (supervisor.Message, bool, error) {
 }
 
 // parseMessageLine maps one non-empty line to a typed Message per the ADR 054 §2
-// grammar. A control verb (status/info/cancel/confirm) with a missing required argument
-// returns a parse error — it never silently degrades to a new-goal. A bare line is
-// a new-goal whose ID is auto-assigned ("goal-N") so multiple stdin goals stay
-// addressable and collision-free.
+// and ADR 067 §3 grammar. A control verb with an invalid argument count returns a
+// parse error - it never silently degrades to a new-goal. A bare line is a new-goal
+// whose ID is auto-assigned ("goal-N") so multiple stdin goals stay addressable and
+// collision-free.
 func parseMessageLine(line string, autoSeq *int) (supervisor.Message, bool, error) {
 	fields := strings.Fields(line)
 	verb := fields[0]
@@ -138,7 +142,7 @@ func parseMessageLine(line string, autoSeq *int) (supervisor.Message, bool, erro
 		}
 		return supervisor.Message{Kind: supervisor.MsgStatus, GoalID: goalID}, true, nil
 	case "info":
-		// `info <goalID> <text...>` — both goalID and text required.
+		// `info <goalID> <text...>` - both goalID and text required.
 		if len(fields) < 3 {
 			return supervisor.Message{}, false, fmt.Errorf("%w: %q (want: info <goalID> <text>)", ErrMalformedInput, line)
 		}
@@ -146,29 +150,39 @@ func parseMessageLine(line string, autoSeq *int) (supervisor.Message, bool, erro
 		text := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(strings.TrimPrefix(line, verb)), goalID))
 		return supervisor.Message{Kind: supervisor.MsgInfo, GoalID: goalID, Text: text}, true, nil
 	case "cancel":
-		// `cancel <goalID>` — goalID required.
+		// `cancel <goalID>` - goalID required.
 		if len(fields) < 2 {
 			return supervisor.Message{}, false, fmt.Errorf("%w: %q (want: cancel <goalID>)", ErrMalformedInput, line)
 		}
 		return supervisor.Message{Kind: supervisor.MsgCancel, GoalID: fields[1]}, true, nil
 	case "confirm":
-		// `confirm <goalID>` — goalID required.
+		// `confirm <goalID>` - goalID required (dedicated to StateClarifying).
 		if len(fields) < 2 {
 			return supervisor.Message{Kind: supervisor.MsgConfirm}, false, fmt.Errorf("%w: %q (want: confirm <goalID>)", ErrMalformedInput, line)
 		}
 		return supervisor.Message{Kind: supervisor.MsgConfirm, GoalID: fields[1]}, true, nil
 	case "approve":
-		// `approve <goalID> <taskID>` — both required (task 171).
-		if len(fields) < 3 {
-			return supervisor.Message{Kind: supervisor.MsgApprove}, false, fmt.Errorf("%w: %q (want: approve <goalID> <taskID>)", ErrMalformedInput, line)
+		// 2 tokens: `approve <goalID>` (plan-level, TaskID=="").
+		// 3 tokens: `approve <goalID> <taskID>` (sub-goal-level, TaskID==fields[2]).
+		if len(fields) < 2 || len(fields) > 3 {
+			return supervisor.Message{Kind: supervisor.MsgApprove}, false, fmt.Errorf("%w: %q (want: approve <goalID> [<taskID>])", ErrMalformedInput, line)
 		}
-		return supervisor.Message{Kind: supervisor.MsgApprove, GoalID: fields[1], TaskID: fields[2]}, true, nil
+		taskID := ""
+		if len(fields) == 3 {
+			taskID = fields[2]
+		}
+		return supervisor.Message{Kind: supervisor.MsgApprove, GoalID: fields[1], TaskID: taskID}, true, nil
 	case "deny":
-		// `deny <goalID> <taskID>` — both required (task 171).
-		if len(fields) < 3 {
-			return supervisor.Message{Kind: supervisor.MsgDeny}, false, fmt.Errorf("%w: %q (want: deny <goalID> <taskID>)", ErrMalformedInput, line)
+		// 2 tokens: `deny <goalID>` (plan-level, TaskID=="").
+		// 3 tokens: `deny <goalID> <taskID>` (sub-goal-level, TaskID==fields[2]).
+		if len(fields) < 2 || len(fields) > 3 {
+			return supervisor.Message{Kind: supervisor.MsgDeny}, false, fmt.Errorf("%w: %q (want: deny <goalID> [<taskID>])", ErrMalformedInput, line)
 		}
-		return supervisor.Message{Kind: supervisor.MsgDeny, GoalID: fields[1], TaskID: fields[2]}, true, nil
+		taskID := ""
+		if len(fields) == 3 {
+			taskID = fields[2]
+		}
+		return supervisor.Message{Kind: supervisor.MsgDeny, GoalID: fields[1], TaskID: taskID}, true, nil
 	default:
 		// Bare line → a new goal. Auto-assign a collision-free ID.
 		*autoSeq++

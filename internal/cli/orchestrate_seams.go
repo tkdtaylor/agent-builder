@@ -213,6 +213,7 @@ func newTransportDispatch(signingKey ed25519.PrivateKey, workItemCache, resultCa
 		// Transport accepted the work-item - run the worker inside an isolated
 		// per-sub-goal worktree (or dedicated temp directory for completer recipes)
 		// and pass a non-sealing view of the shared fleet audit sink.
+		var subApprovalRequested bool
 		runErr := func() error {
 			subWorktree, cleanupWorktree, wtErr := prepareSubGoalWorktree(ctx, sub, base)
 			if wtErr != nil {
@@ -228,13 +229,21 @@ func newTransportDispatch(signingKey ed25519.PrivateKey, workItemCache, resultCa
 			if sink != nil && cfg.AuditSink == nil {
 				cfg.AuditSink = nonSealingSink{inner: sink}
 			}
+			origOnRequireApproval := cfg.OnRequireApproval
+			cfg.OnRequireApproval = func(t supervisor.Task, reason string) {
+				subApprovalRequested = true
+				if origOnRequireApproval != nil {
+					origOnRequireApproval(t, reason)
+				}
+			}
 			return runWorker(ctx, cfg, io.Discard)
 		}()
 
 		// Seal+sign the worker's REAL result (ADR 055 seam 3, task 120): OK only
-		// when the worker returned nil. Any error (gate failure, executor failure,
-		// or an idle/no-op run) is carried as OK:false - never masked as a success.
-		result := supervisor.Result{OK: runErr == nil}
+		// when the worker returned nil without halting for human approval. Any error
+		// (gate failure, executor failure, or an idle/no-op run) or approval pause is
+		// carried as OK:false - never masked as a completed run.
+		result := supervisor.Result{OK: runErr == nil && !subApprovalRequested}
 
 		// Replay-check the worker's result envelope against the SHARED result cache,
 		// closing the replay window on the return path.
@@ -247,9 +256,9 @@ func newTransportDispatch(signingKey ed25519.PrivateKey, workItemCache, resultCa
 		}
 
 		// Report the real outcome to the operator (ADR 055 seam 3, task 120).
-		// A nil reporter is a safe no-op; report errors are swallowed (a failed
-		// report must not override the worker's real outcome).
-		if reporter != nil {
+		// When subApprovalRequested is true, dispatchOne emits the approval prompt
+		// directly instead of a false completion notice.
+		if reporter != nil && !subApprovalRequested {
 			var reportText string
 			if runErr == nil {
 				reportText = fmt.Sprintf("worker completed sub-goal %q", sub.Task.ID)

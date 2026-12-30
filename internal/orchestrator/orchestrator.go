@@ -138,8 +138,11 @@ type SubGoalOutcome struct {
 	Recipe  string // the recipe used
 	Success bool   // whether the worker dispatch succeeded
 	Detail  string // branch/PR on success, failure reason on failure (short)
+	// AwaitingApproval is true when this sub-goal paused at a require_approval gate
+	// or was skipped because an earlier sibling sub-goal paused for approval.
+	AwaitingApproval bool
 	// Blocked is non-nil when this sub-goal failed because a NECESSARY action was
-	// denied by policy (ADR 055 seam 4, task 121) — a blocked action, distinct from a
+	// denied by policy (ADR 055 seam 4, task 121) - a blocked action, distinct from a
 	// dispatch error or a gate failure. It carries the denied resource/action + reason
 	// so the orchestrate feedback path can route it to bounded reevaluation and then
 	// to an independent human escalation. nil for success and for non-policy failures.
@@ -332,6 +335,30 @@ type Orchestrator struct {
 	// goalMaxAttempts is the goal-level re-plan attempt budget (ADR 065, task 179).
 	// When > 1, ConfirmAndPlan executes the bounded re-plan loop up to this limit.
 	goalMaxAttempts int
+	// planStateMu guards consumedPlans, distinguishing plans currently awaiting
+	// operator approval from plans already approved via ResumeWithFold (which
+	// leaves the re-planned Plan in PlanStore for inspection per TC-115-03).
+	planStateMu   sync.Mutex
+	consumedPlans map[string]bool
+}
+
+func (o *Orchestrator) setPlanConsumed(goalID string, consumed bool) {
+	o.planStateMu.Lock()
+	defer o.planStateMu.Unlock()
+	if !consumed {
+		delete(o.consumedPlans, goalID)
+		return
+	}
+	if o.consumedPlans == nil {
+		o.consumedPlans = make(map[string]bool)
+	}
+	o.consumedPlans[goalID] = true
+}
+
+func (o *Orchestrator) isPlanConsumed(goalID string) bool {
+	o.planStateMu.Lock()
+	defer o.planStateMu.Unlock()
+	return o.consumedPlans[goalID]
 }
 
 // Option configures an Orchestrator.
@@ -656,14 +683,14 @@ func (o *Orchestrator) confirmAndPlanOnce(ctx context.Context, goal supervisor.T
 
 	switch decision {
 	case policy.DecisionAllow:
-		// Durable run journal (ADR 065, task 168): persist the admitted plan BEFORE
-		// dispatch (or the approval pause) so a crash after this point can rehydrate
-		// and resume it. Best-effort: a Save failure is reported, not fatal, matching
-		// the audit/tamper side-effect convention (a nil runStore is a no-op).
-		o.persistPlanRecord(ctx, plan)
 		if o.requireApproval {
 			return o.pauseForApproval(ctx, plan)
 		}
+		// Durable run journal (ADR 065, task 168): persist the admitted plan BEFORE
+		// dispatch so a crash after this point can rehydrate and resume it.
+		// Best-effort: a Save failure is reported, not fatal, matching the
+		// audit/tamper side-effect convention (a nil runStore is a no-op).
+		o.persistPlanRecord(ctx, plan)
 		return o.dispatchPlan(ctx, plan)
 	case policy.DecisionRequireApproval:
 		return o.pauseForApproval(ctx, plan)
@@ -708,8 +735,10 @@ func (o *Orchestrator) decideForPlan(goalID string, req policy.DecideRequest) (p
 
 // pauseForApproval halts the plan awaiting operator approval. It places the plan
 // in the PlanStore (performing memory-guard verification if the store is a
-// TamperAwarePlanStore), updates the registry state to StateAwaitingApproval,
-// and reports the approval solicitation to the operator.
+// TamperAwarePlanStore), persists StatusAwaitingApproval in RunStore so crash
+// recovery will not auto-dispatch an unapproved plan (ADR 067, task 189),
+// updates the registry state to StateAwaitingApproval, and reports the approval
+// solicitation to the operator.
 func (o *Orchestrator) pauseForApproval(ctx context.Context, plan Plan) (PlanResult, error) {
 	// Pause-and-resume (ADR 046 §4): hold the plan, report it, dispatch nothing.
 	// When the store implements TamperAwarePlanStore (MemoryGuardPlanStore), use
@@ -723,6 +752,8 @@ func (o *Orchestrator) pauseForApproval(ctx context.Context, plan Plan) (PlanRes
 	} else {
 		o.store.Put(plan)
 	}
+	o.setPlanConsumed(plan.GoalID, false)
+	o.persistPlanRecordWithStatus(ctx, plan, runstore.StatusAwaitingApproval)
 	// Registry projection: the plan is paused awaiting approval (ADR 054 §3). The
 	// Resume / ResumeWithFold path (task 115) continues from here.
 	o.registry.SetState(plan.GoalID, StateAwaitingApproval)
@@ -755,6 +786,9 @@ func (o *Orchestrator) Resume(ctx context.Context, approval Approval) (PlanResul
 		return PlanResult{}, fmt.Errorf("orchestrator: approval role mismatch: from=%q to=%q (want from=%q to=%q)",
 			approval.From, approval.To, approvalFromRole, approvalToRole)
 	}
+	if o.isPlanConsumed(approval.GoalID) {
+		return PlanResult{}, fmt.Errorf("orchestrator: no pending plan for goal %q", approval.GoalID)
+	}
 
 	plan, ok := o.store.Get(approval.GoalID)
 	if !ok {
@@ -778,6 +812,8 @@ func (o *Orchestrator) Resume(ctx context.Context, approval Approval) (PlanResul
 
 	if !approval.Approved {
 		o.releasePlanPolicy(plan.GoalID)
+		o.registry.SetState(plan.GoalID, StateFailed)
+		o.markRunStoreFailed(plan.GoalID)
 		if err := o.reporter.Report(ctx, fmt.Sprintf("Plan rejected for goal: %s", plan.Goal)); err != nil {
 			return PlanResult{}, fmt.Errorf("orchestrator: report rejection: %w", err)
 		}
@@ -786,9 +822,11 @@ func (o *Orchestrator) Resume(ctx context.Context, approval Approval) (PlanResul
 
 	if err := o.configurePlanPolicy(plan); err != nil {
 		o.registry.SetState(plan.GoalID, StateFailed)
+		o.markRunStoreFailed(plan.GoalID)
 		return PlanResult{}, err
 	}
 
+	o.persistPlanRecord(ctx, plan)
 	return o.dispatchPlan(ctx, plan)
 }
 
@@ -817,6 +855,9 @@ func (o *Orchestrator) ResumeWithFold(ctx context.Context, approval Approval, go
 		return PlanResult{}, fmt.Errorf("orchestrator: approval role mismatch: from=%q to=%q (want from=%q to=%q)",
 			approval.From, approval.To, approvalFromRole, approvalToRole)
 	}
+	if o.isPlanConsumed(approval.GoalID) {
+		return PlanResult{}, fmt.Errorf("orchestrator: no pending plan for goal %q", approval.GoalID)
+	}
 
 	stored, ok := o.store.Get(approval.GoalID)
 	if !ok {
@@ -842,6 +883,8 @@ func (o *Orchestrator) ResumeWithFold(ctx context.Context, approval Approval, go
 
 	if !approval.Approved {
 		o.releasePlanPolicy(stored.GoalID)
+		o.registry.SetState(stored.GoalID, StateFailed)
+		o.markRunStoreFailed(stored.GoalID)
 		if err := o.reporter.Report(ctx, fmt.Sprintf("Plan rejected for goal: %s", stored.Goal)); err != nil {
 			return PlanResult{}, fmt.Errorf("orchestrator: report rejection: %w", err)
 		}
@@ -862,23 +905,29 @@ func (o *Orchestrator) ResumeWithFold(ctx context.Context, approval Approval, go
 	if err != nil {
 		o.releasePlanPolicy(approval.GoalID)
 		o.registry.SetState(approval.GoalID, StateFailed)
+		o.markRunStoreFailed(approval.GoalID)
 		return PlanResult{}, fmt.Errorf("orchestrator: re-plan goal %q: %w", approval.GoalID, err)
 	}
 	if len(plan.SubGoals) == 0 {
 		o.releasePlanPolicy(approval.GoalID)
 		o.registry.SetState(approval.GoalID, StateFailed)
+		o.markRunStoreFailed(approval.GoalID)
 		return PlanResult{}, fmt.Errorf("orchestrator: empty re-plan for goal %q", approval.GoalID)
 	}
 
 	if err := o.configurePlanPolicy(plan); err != nil {
 		o.registry.SetState(approval.GoalID, StateFailed)
+		o.markRunStoreFailed(approval.GoalID)
 		return PlanResult{}, err
 	}
 
-	// Replace the stored plan with the re-planned one BEFORE dispatch. The store was
-	// already cleared above; Put writes the new plan so HasPendingPlan reflects the
-	// re-planned state if anything inspects it mid-dispatch.
+	// Replace the stored plan with the re-planned one BEFORE dispatch (TC-115-03)
+	// and mark the approval consumed so HasPendingPlan returns false once dispatch
+	// begins (task 189). Also update RunStore from StatusAwaitingApproval to
+	// StatusRunning before dispatchPlan runs.
+	o.persistPlanRecord(ctx, plan)
 	o.store.Put(plan)
+	o.setPlanConsumed(approval.GoalID, true)
 
 	return o.dispatchPlan(ctx, plan)
 }
@@ -912,6 +961,9 @@ func FoldGoalText(original string, info []string) string {
 // info is still available to fold on approve. It is a no-op error if no plan is
 // pending for the goal.
 func (o *Orchestrator) SolicitApproval(ctx context.Context, goalID string) error {
+	if o.isPlanConsumed(goalID) {
+		return fmt.Errorf("orchestrator: no pending plan for goal %q", goalID)
+	}
 	plan, ok := o.store.Get(goalID)
 	if !ok {
 		return fmt.Errorf("orchestrator: no pending plan for goal %q", goalID)
@@ -923,6 +975,9 @@ func (o *Orchestrator) SolicitApproval(ctx context.Context, goalID string) error
 // HasPendingPlan reports whether a plan for the given goal ID is held awaiting
 // approval (used by callers and TC-081-02).
 func (o *Orchestrator) HasPendingPlan(goalID string) bool {
+	if o.isPlanConsumed(goalID) {
+		return false
+	}
 	_, ok := o.store.Get(goalID)
 	return ok
 }
@@ -936,6 +991,9 @@ func (o *Orchestrator) HasPendingPlan(goalID string) bool {
 // or no plan was held) and any tamper error from the delete-verify gate (surfaced by
 // the caller; a tamper signal also emits a tamper audit event, mirroring Resume).
 func (o *Orchestrator) ConsumePlanOnCancel(goalID string) (had bool, err error) {
+	if o.isPlanConsumed(goalID) {
+		return false, nil
+	}
 	if _, ok := o.store.Get(goalID); !ok {
 		return false, nil
 	}
@@ -1085,19 +1143,29 @@ func (o *Orchestrator) dispatchSubGoals(ctx context.Context, plan Plan, subs []S
 	// StatusRunning (in-flight, resumable). Nil runStore is a no-op.
 	o.finalizeGoalStatus(plan)
 
+	// If any sub-goal paused on require_approval, leave the goal in
+	// StateAwaitingApproval and defer ActionCompletion + final PlanResult
+	// reporting until ResumeApproval resolves all pending sub-goals (task 189).
+	if o.HasPendingSubGoalApproval(plan.GoalID) || result.HasPendingApproval() {
+		if ctx.Err() == nil {
+			o.registry.SetState(plan.GoalID, StateAwaitingApproval)
+		}
+		return result, nil
+	}
+
 	// Fleet-audit: record plan completion on the shared chain after aggregation. This
 	// runs after the join, so completion is the LAST orchestrator event on the chain
 	// (TC-085-03 / TC-086-05 assert completion is last).
 	o.emitFleetEvent(audit.AuditEvent{Action: audit.ActionCompletion, TaskID: plan.GoalID, RunID: plan.GoalID})
 
-	// Registry projection: terminal Done — UNLESS this dispatch was cancelled (ADR 054
+	// Registry projection: terminal Done - UNLESS this dispatch was cancelled (ADR 054
 	// §5, task 116). When the per-goal ctx was cancelled, the workers were torn down via
 	// the run-loop ctx.Done() arm and the cancel handler owns the terminal state
 	// (Cancelled); overwriting it with Done here would erase the cancellation from the
-	// operator's view. ctx.Err() != nil is the cancel signal — leave the terminal state
+	// operator's view. ctx.Err() != nil is the cancel signal - leave the terminal state
 	// to the cancel handler. (Per-sub-goal failures on a non-cancelled run are
 	// best-effort and recorded in SubGoals[i]; an aggregate that reached this point is a
-	// completed dispatch, not a goal-level failure — only a hard halt above is Failed.)
+	// completed dispatch, not a goal-level failure - only a hard halt above is Failed.)
 	if ctx.Err() == nil {
 		o.registry.SetState(plan.GoalID, StateDone)
 	}
@@ -1109,11 +1177,11 @@ func (o *Orchestrator) dispatchSubGoals(ctx context.Context, plan Plan, subs []S
 }
 
 // dispatchOne runs the full per-sub-goal pipeline for one worker: recipe existence
-// check → spawn-worker policy/self-repo gate + audit → dispatch. It returns the
+// check -> spawn-worker policy/self-repo gate + audit -> dispatch. It returns the
 // typed outcome and, separately, a non-nil error ONLY when a security-relevant
 // deny-event audit append failed (SEC-003), which the caller treats as a plan-halt
 // signal. All other failures (unknown recipe, policy deny, dispatch error) are
-// recorded in the returned outcome — they do not halt sibling workers (REQ-086-02).
+// recorded in the returned outcome - they do not halt sibling workers (REQ-086-02).
 //
 // dispatchOne is safe to run concurrently from N goroutines: it reads only immutable
 // inputs (plan, sub, o.baseConfig, o.policy) and writes only to the shared audit.Sink
@@ -1144,7 +1212,7 @@ func (o *Orchestrator) dispatchOne(ctx context.Context, plan Plan, sub SubGoal) 
 	if decision != policy.DecisionAllow {
 		auditReason = denyReason
 	}
-	// SEC-003: deny events must succeed in audit — if the append fails, that is a hard
+	// SEC-003: deny events must succeed in audit - if the append fails, that is a hard
 	// error that halts the plan (not silent). The error is returned to dispatchPlan,
 	// which halts after the join.
 	if err := o.emitFleetEventForDeny(audit.AuditEvent{
@@ -1167,7 +1235,7 @@ func (o *Orchestrator) dispatchOne(ctx context.Context, plan Plan, sub SubGoal) 
 			b := blocked
 			outcome.Blocked = &b
 		}
-		if err := o.reporter.Report(ctx, fmt.Sprintf("Worker spawn denied: recipe %s — %s", sub.RecipeName, denyReason)); err != nil {
+		if err := o.reporter.Report(ctx, fmt.Sprintf("Worker spawn denied: recipe %s: %s", sub.RecipeName, denyReason)); err != nil {
 			// A reporter error on a denial is not a security-relevant halt; record it
 			// in the outcome detail and continue (best-effort reporting). Returning it
 			// here would halt the whole plan for a transport hiccup.
@@ -1179,13 +1247,13 @@ func (o *Orchestrator) dispatchOne(ctx context.Context, plan Plan, sub SubGoal) 
 	// Fleet-wide worker semaphore (ADR 054 §1, task 112): acquire ONE permit before
 	// the worker dispatch and release it (deferred) after, so total live workers
 	// across ALL concurrent goals never exceeds AGENT_BUILDER_MAX_WORKERS. The
-	// acquire/release wraps ONLY o.dispatch — the recipe check and gate above are
+	// acquire/release wraps ONLY o.dispatch - the recipe check and gate above are
 	// cheap and not the bound. Release is deferred inside this block so the permit
 	// is returned on every path (success, dispatch error, or panic), never leaked
 	// (REQ-112-07). A nil semaphore disables the cap (pre-112 unbounded dispatch).
 	//
-	// Registry projection: the sub-goal moves running → done/failed (ADR 054 §3),
-	// written here from inside the task-086 dispatch goroutine — the same place the
+	// Registry projection: the sub-goal moves running -> done/failed (ADR 054 §3),
+	// written here from inside the task-086 dispatch goroutine - the same place the
 	// outcome is produced.
 	o.registry.SetSubGoal(plan.GoalID, SubGoalProgress{Name: sub.Task.ID, Recipe: sub.RecipeName, State: "running"})
 	// Durable run journal (task 168): record this attempt as running BEFORE the
@@ -1202,9 +1270,11 @@ func (o *Orchestrator) dispatchOne(ctx context.Context, plan Plan, sub SubGoal) 
 	dispatched := sub.Task
 	cfg.DispatchedTask = &dispatched
 	approvalRequested := false
+	var approvalReason string
 	if o.runStore != nil {
 		cfg.OnRequireApproval = func(t supervisor.Task, reason string) {
 			approvalRequested = true
+			approvalReason = reason
 			o.recordPendingApproval(plan.GoalID, t.ID, reason)
 		}
 	}
@@ -1216,14 +1286,27 @@ func (o *Orchestrator) dispatchOne(ctx context.Context, plan Plan, sub SubGoal) 
 		// not-yet-started sub-goal is skipped (best-effort halt, ADR 046 §5). Its
 		// attempt stays "running" (non-completed), so a later resume re-drives it.
 		outcome.Success = false
+		outcome.AwaitingApproval = true
 		outcome.Detail = "paused: plan awaiting approval"
+		o.registry.SetSubGoal(plan.GoalID, SubGoalProgress{Name: sub.Task.ID, Recipe: sub.RecipeName, State: "paused"})
 	case approvalRequested:
 		// THIS sub-goal hit require_approval. runtime.Run returned nil, but it did not
 		// complete: mark it awaiting-approval, not completed, so the goal is not
-		// finalized as done.
+		// finalized as done, and emit the operator approval prompt (task 189).
 		outcome.Success = false
+		outcome.AwaitingApproval = true
 		outcome.Detail = "awaiting approval"
-		o.recordAttempt(plan.GoalID, sub.Task.ID, runstore.StatusAwaitingApproval, "requires human approval")
+		reasonText := strings.TrimSpace(approvalReason)
+		if reasonText == "" {
+			reasonText = "requires human approval"
+		}
+		o.registry.SetSubGoal(plan.GoalID, SubGoalProgress{Name: sub.Task.ID, Recipe: sub.RecipeName, State: "awaiting-approval"})
+		o.recordAttempt(plan.GoalID, sub.Task.ID, runstore.StatusAwaitingApproval, reasonText)
+		prompt := fmt.Sprintf(
+			"Approve? Sub-goal %q of goal %q requires approval (%s) - reply 'approve %s %s' or 'deny %s %s'",
+			sub.Task.ID, plan.GoalID, reasonText, plan.GoalID, sub.Task.ID, plan.GoalID, sub.Task.ID,
+		)
+		_ = o.reporter.Report(ctx, prompt)
 	case dispatchErr != nil:
 		outcome.Success = false
 		outcome.Detail = dispatchErr.Error()

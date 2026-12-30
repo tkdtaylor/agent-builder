@@ -1098,7 +1098,7 @@ func Run(ctx context.Context, config Config, stdout io.Writer) error {
 		}
 		maybeEmitPolicyDecision(auditSink, task.ID, outcome)
 		if !outcome.allowed {
-			if config.TaskRoot != "" {
+			if config.TaskRoot != "" && config.DispatchedTask == nil {
 				statusWriter := tasksource.NewStatusWriter(config.TaskRoot, tasksource.DefaultTaskDirs...)
 				if _, werr := statusWriter.WriteStatus(task.ID, tasksource.WritableStatusNeedsHuman); werr != nil {
 					return fmt.Errorf("run: %s: write needs-human status for task %s: %w", outcome.reason, task.ID, werr)
@@ -1133,7 +1133,7 @@ func Run(ctx context.Context, config Config, stdout io.Writer) error {
 	publisher := &resultSinkAdapter{sink: resultSink}
 
 	var sw agentloop.StatusWriter = noopStatusWriter{}
-	if config.TaskRoot != "" {
+	if config.TaskRoot != "" && config.DispatchedTask == nil {
 		sw = tasksource.NewStatusWriter(config.TaskRoot, tasksource.DefaultTaskDirs...)
 	}
 
