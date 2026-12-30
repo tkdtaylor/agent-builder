@@ -1,6 +1,6 @@
 # Test Spec 044: L6 probe harness and evidence collector
 
-**Linked task:** [`docs/tasks/backlog/044-l6-probe-harness.md`](../backlog/044-l6-probe-harness.md)
+**Linked task:** [`docs/tasks/completed/044-l6-probe-harness.md`](../completed/044-l6-probe-harness.md)
 **Written:** 2026-06-16
 **Status:** ready
 

@@ -1,6 +1,6 @@
 # Test spec — Task 065: SecretSource seam (pure refactor)
 
-**Linked task:** `docs/tasks/backlog/065-secret-source-seam.md`
+**Linked task:** [`docs/tasks/completed/065-secret-source-seam.md`](../completed/065-secret-source-seam.md)
 **Written:** 2026-06-19
 **Status:** ready
 

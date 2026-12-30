@@ -1,6 +1,6 @@
 # Test spec — Task 105: Ollama native harness — registry enum + runtime wiring
 
-**Linked task:** `docs/tasks/backlog/105-ollama-harness-registry-wiring.md`
+**Linked task:** [`docs/tasks/completed/105-ollama-harness-registry-wiring.md`](../completed/105-ollama-harness-registry-wiring.md)
 **Written:** 2026-06-28
 **Status:** ready
 

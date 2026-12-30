@@ -1,6 +1,6 @@
 # Test spec — Task 100: LLMPlanner
 
-**Linked task:** `docs/tasks/backlog/100-llm-planner.md`
+**Linked task:** [`docs/tasks/completed/100-llm-planner.md`](../completed/100-llm-planner.md)
 **Written:** 2026-06-28
 **Status:** ready
 **Governing ADRs:** ADR 046 §1/§6 (Planner seam, LLMPlanner as the named follow-on behind

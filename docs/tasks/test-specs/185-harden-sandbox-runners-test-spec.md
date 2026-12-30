@@ -1,6 +1,6 @@
 # Test Spec 185: Harden `execsandbox` and `podman` runners for quoting, timeouts, and headless teardown
 
-**Linked task:** [`docs/tasks/backlog/185-harden-sandbox-runners.md`](../backlog/185-harden-sandbox-runners.md)
+**Linked task:** [`docs/tasks/completed/185-harden-sandbox-runners.md`](../completed/185-harden-sandbox-runners.md)
 **Written:** 2026-12-30
 **Status:** ready for implementation
 

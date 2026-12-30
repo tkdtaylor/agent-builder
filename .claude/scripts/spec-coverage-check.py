@@ -125,6 +125,10 @@ def main():
     # plus any test file mentioned in `git diff --cached`.
     test_globs = [
         "tests/**/*",
+        "internal/**/*_test.go",
+        "cmd/**/*_test.go",
+        "examples/**/*_test.go",
+        "scripts/tests/**/*",
         "src/**/*test*",
         "src/**/*_test.*",
         "src/**/*.test.*",
@@ -134,7 +138,7 @@ def main():
     for pattern in test_globs:
         test_files.update(
             p for p in project.glob(pattern)
-            if p.is_file() and p.suffix in {".py", ".rs", ".ts", ".tsx", ".js", ".jsx", ".go", ".rb", ".java", ".kt"}
+            if p.is_file() and p.suffix in {".py", ".rs", ".ts", ".tsx", ".js", ".jsx", ".go", ".rb", ".java", ".kt", ".sh"}
         )
 
     # Also include any staged file that looks like a test.

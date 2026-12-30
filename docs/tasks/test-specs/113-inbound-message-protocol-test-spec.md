@@ -1,6 +1,6 @@
 # Test spec — Task 113: Inbound message protocol + command router
 
-**Linked task:** `docs/tasks/backlog/113-inbound-message-protocol.md`
+**Linked task:** [`docs/tasks/completed/113-inbound-message-protocol.md`](../completed/113-inbound-message-protocol.md)
 **Written:** 2026-06-28
 **Status:** ready
 **Governing ADRs:** ADR 054 §2 (evolve `GoalSource` into a typed `MessageSource`; the

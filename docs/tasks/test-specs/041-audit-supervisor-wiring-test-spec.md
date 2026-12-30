@@ -1,6 +1,6 @@
 # Test Spec 041: Wire audit.Sink into the supervisor's action events
 
-**Linked task:** [`docs/tasks/backlog/041-audit-supervisor-wiring.md`](../backlog/041-audit-supervisor-wiring.md)
+**Linked task:** [`docs/tasks/completed/041-audit-supervisor-wiring.md`](../completed/041-audit-supervisor-wiring.md)
 **Written:** 2026-06-16
 **Status:** ready
 

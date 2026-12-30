@@ -1,6 +1,6 @@
 # Test Spec 157: Telegram `Adapter.Next` no longer terminates the control plane on an empty/rejected poll
 
-**Linked task:** [`docs/tasks/backlog/157-telegram-adapter-no-terminate-on-idle.md`](../backlog/157-telegram-adapter-no-terminate-on-idle.md)
+**Linked task:** [`docs/tasks/completed/157-telegram-adapter-no-terminate-on-idle.md`](../completed/157-telegram-adapter-no-terminate-on-idle.md)
 **Written:** 2026-07-02
 **Status:** ready for implementation
 

@@ -1,6 +1,6 @@
 # Test Spec 045: Execution-box launcher — host-portable disk quota + fail-loud on launch failure
 
-**Linked task:** [`docs/tasks/backlog/045-execution-box-storage-quota-graceful-degrade.md`](../backlog/045-execution-box-storage-quota-graceful-degrade.md)
+**Linked task:** [`docs/tasks/completed/045-execution-box-storage-quota-graceful-degrade.md`](../completed/045-execution-box-storage-quota-graceful-degrade.md)
 **Written:** 2026-06-17
 **Status:** ready
 

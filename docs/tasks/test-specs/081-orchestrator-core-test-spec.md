@@ -1,6 +1,6 @@
 # Test spec — Task 081: Orchestrator core
 
-**Linked task:** `docs/tasks/backlog/081-orchestrator-core.md`
+**Linked task:** [`docs/tasks/completed/081-orchestrator-core.md`](../completed/081-orchestrator-core.md)
 **Governing ADR:** `docs/architecture/decisions/046-orchestrator-core-decomposition-and-dispatch.md`
 (extends ADR 042)
 **Written:** 2026-06-27 (stub) — **expanded:** 2026-06-28

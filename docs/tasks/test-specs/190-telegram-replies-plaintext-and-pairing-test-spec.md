@@ -1,6 +1,6 @@
 # Test Spec 190: Fix Telegram `ReplyAdapter` wiring, plaintext replies, token redaction, and `pair approve` namespace
 
-**Linked task:** [`docs/tasks/backlog/190-telegram-replies-plaintext-and-pairing.md`](../backlog/190-telegram-replies-plaintext-and-pairing.md)
+**Linked task:** [`docs/tasks/completed/190-telegram-replies-plaintext-and-pairing.md`](../completed/190-telegram-replies-plaintext-and-pairing.md)
 **Written:** 2026-12-30
 **Status:** ready for implementation
 

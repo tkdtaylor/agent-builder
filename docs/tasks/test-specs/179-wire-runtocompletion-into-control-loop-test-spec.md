@@ -1,6 +1,6 @@
 # Test Spec 179: Wire `Orchestrator.RunToCompletion` sustained-autonomy loop into the CLI control loop
 
-**Linked task:** [`docs/tasks/backlog/179-wire-runtocompletion-into-control-loop.md`](../backlog/179-wire-runtocompletion-into-control-loop.md)
+**Linked task:** [`docs/tasks/completed/179-wire-runtocompletion-into-control-loop.md`](../completed/179-wire-runtocompletion-into-control-loop.md)
 **Written:** 2026-10-31
 **Status:** ready for implementation
 

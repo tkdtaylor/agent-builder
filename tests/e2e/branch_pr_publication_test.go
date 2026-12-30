@@ -245,23 +245,20 @@ func filteredEnv() []string {
 		runtimewiring.EnvGitHubCLI:       {},
 		runtimewiring.EnvGitToken:        {},
 		runtimewiring.EnvGitHubToken:     {},
-		// Executor credentials (ADR 033): block ambient values so the fixture
-		// forwards exactly what its env map sets, not whatever the shell exports.
+		// Executor credentials (ADR 033, REQ-197-03): block ambient provider keys
+		// so E2E fixtures forward only what their explicit env maps configure.
 		"ANTHROPIC_API_KEY":       {},
 		"CLAUDE_CODE_OAUTH_TOKEN": {},
-		// TC-057-03: Block live test gating flags so the gate (go test ./...) can
-		// safely set them without causing recursion when the binary runs go test internally.
-		// The outer test gates whether to run (e.g., AGENT_BUILDER_LIVE_E2E=1), but the
-		// binary never needs or should receive these flags.
-		"AGENT_BUILDER_LIVE_E2E":     {},
-		"AGENT_BUILDER_LIVE_PUBLISH": {},
-		"AGENT_BUILDER_LIVE_PODMAN":  {},
-		"AGENT_BUILDER_LIVE_SRT":     {},
+		"OPENAI_API_KEY":          {},
+		"GEMINI_API_KEY":          {},
 	}
 	filtered := []string{}
 	for _, entry := range os.Environ() {
 		key, _, ok := strings.Cut(entry, "=")
 		if !ok {
+			continue
+		}
+		if strings.HasPrefix(key, "AGENT_BUILDER_") {
 			continue
 		}
 		if _, skip := blocked[key]; skip {

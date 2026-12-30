@@ -1,6 +1,6 @@
 # Test spec — Task 144: Claude executor + completer honor entry.ModelID via --model
 
-**Task:** `docs/tasks/backlog/144-claude-honor-model-id.md`
+**Linked task:** [`docs/tasks/completed/144-claude-honor-model-id.md`](../completed/144-claude-honor-model-id.md)
 **Relates to:** ADR 061 (per-task model selection), ADR 043 (capability/cost router), ADR 059 (single-shot Completer).
 
 ## Context

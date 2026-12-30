@@ -1,6 +1,6 @@
 # Test Spec 038: audit.AuditEvent taxonomy + Sink seam
 
-**Linked task:** [`docs/tasks/backlog/038-audit-event-sink-seam.md`](../backlog/038-audit-event-sink-seam.md)
+**Linked task:** [`docs/tasks/completed/038-audit-event-sink-seam.md`](../completed/038-audit-event-sink-seam.md)
 **Written:** 2026-06-16
 **Status:** ready
 

@@ -1,6 +1,6 @@
 # Test spec — Task 063: complete exec-sandbox block integration
 
-**Linked task:** `docs/tasks/backlog/063-complete-exec-sandbox-block-integration.md`
+**Linked task:** [`docs/tasks/completed/063-complete-exec-sandbox-block-integration.md`](../completed/063-complete-exec-sandbox-block-integration.md)
 **Written:** 2026-06-18
 **Status:** ready
 

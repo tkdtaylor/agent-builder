@@ -1,6 +1,6 @@
 # Test spec — Task 110: wire `AGENT_BUILDER_PLANNER=llm` into `orchestrate`
 
-**Linked task:** `docs/tasks/backlog/110-wire-llm-planner-orchestrate.md`
+**Linked task:** [`docs/tasks/completed/110-wire-llm-planner-orchestrate.md`](../completed/110-wire-llm-planner-orchestrate.md)
 **Written:** 2026-06-28
 **Status:** ready
 **Governing ADRs:** ADR 053 §3 (the orchestrate CLI wires the two planner seams from

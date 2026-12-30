@@ -1,6 +1,6 @@
 # Test Spec 148: `agent-cli keygen` — operator + orchestrator keypair generation
 
-**Linked task:** [`docs/tasks/backlog/148-agent-cli-keygen.md`](../backlog/148-agent-cli-keygen.md)
+**Linked task:** [`docs/tasks/completed/148-agent-cli-keygen.md`](../completed/148-agent-cli-keygen.md)
 **Written:** 2026-07-01
 **Status:** ready for implementation
 

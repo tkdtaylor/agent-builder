@@ -1,6 +1,6 @@
 # Test Spec 150: `agent-cli reply-open` — decrypt + verify a sealed outbound reply envelope
 
-**Linked task:** [`docs/tasks/backlog/150-agent-cli-reply-open.md`](../backlog/150-agent-cli-reply-open.md)
+**Linked task:** [`docs/tasks/completed/150-agent-cli-reply-open.md`](../completed/150-agent-cli-reply-open.md)
 **Written:** 2026-07-01
 **Status:** ready for implementation
 

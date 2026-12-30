@@ -1,6 +1,6 @@
 # Test Spec 193: Harden `memoryguard` daemon lifecycle, cross-restart `DurableStore`, and `RunStore` deep-copy/compaction
 
-**Linked task:** [`docs/tasks/backlog/193-harden-memoryguard-and-runstore.md`](../backlog/193-harden-memoryguard-and-runstore.md)
+**Linked task:** [`docs/tasks/completed/193-harden-memoryguard-and-runstore.md`](../completed/193-harden-memoryguard-and-runstore.md)
 **Written:** 2026-12-30
 **Status:** ready for implementation
 

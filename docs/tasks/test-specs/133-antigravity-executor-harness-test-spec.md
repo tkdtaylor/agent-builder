@@ -1,6 +1,6 @@
 # Test spec — Task 133: Antigravity (`agy`) executor harness
 
-**Task:** `docs/tasks/backlog/133-antigravity-executor-harness.md`
+**Linked task:** [`docs/tasks/completed/133-antigravity-executor-harness.md`](../completed/133-antigravity-executor-harness.md)
 **Relates to:** task 132 / ADR 056 (Gemini self-managed OAuth — the subscription-mode pattern);
 task 090 (`GeminiCLI` shape); ADR 033 (subscription auth); ADR 052 (gate-failure prompt injection).
 

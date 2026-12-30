@@ -1,6 +1,6 @@
 # Test Spec 008: Fitness F-001 — no Docker dev-env references
 
-**Linked task:** [`docs/tasks/backlog/008-fitness-no-docker.md`](../backlog/008-fitness-no-docker.md)
+**Linked task:** [`docs/tasks/completed/008-fitness-no-docker.md`](../completed/008-fitness-no-docker.md)
 **Written:** 2026-06-04
 **Status:** ready for implementation
 

@@ -1,6 +1,6 @@
 # Test spec — Task 145: Per-model registry entries + recipe capability-tier audit
 
-**Task:** `docs/tasks/backlog/145-per-model-registry-entries.md`
+**Linked task:** [`docs/tasks/completed/145-per-model-registry-entries.md`](../completed/145-per-model-registry-entries.md)
 **Relates to:** ADR 061 (per-task model selection), ADR 043 (router). Depends on task 144.
 
 ## Context

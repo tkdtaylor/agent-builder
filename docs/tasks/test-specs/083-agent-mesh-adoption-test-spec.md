@@ -1,6 +1,6 @@
 # Test spec — Task 083: orchestrator↔worker transport (signed envelopes via internal/envelope)
 
-**Linked task:** `docs/tasks/backlog/083-agent-mesh-adoption.md`
+**Linked task:** [`docs/tasks/completed/083-agent-mesh-adoption.md`](../completed/083-agent-mesh-adoption.md)
 **Written:** 2026-06-27
 **Revised:** 2026-06-28 — expanded from stub to concrete TC-083-01..05 per ADR 048
   (in-process delivery v1 behind a transport-adapter seam; adapter package

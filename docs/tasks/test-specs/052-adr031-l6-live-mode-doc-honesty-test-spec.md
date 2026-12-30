@@ -1,6 +1,6 @@
 # Test Spec 052: ADR 031 + doc honesty (no production code)
 
-**Linked task:** [`docs/tasks/backlog/052-adr031-l6-live-mode-doc-honesty.md`](../backlog/052-adr031-l6-live-mode-doc-honesty.md)
+**Linked task:** [`docs/tasks/completed/052-adr031-l6-live-mode-doc-honesty.md`](../completed/052-adr031-l6-live-mode-doc-honesty.md)
 **Written:** 2026-06-17
 **Status:** ready
 

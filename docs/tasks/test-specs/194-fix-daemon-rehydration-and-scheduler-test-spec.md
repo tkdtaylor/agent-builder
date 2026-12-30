@@ -1,6 +1,6 @@
 # Test Spec 194: Fix `daemon` rehydration, `Scheduler` timing and deadlocks, and CLI usage polish
 
-**Linked task:** [`docs/tasks/backlog/194-fix-daemon-rehydration-and-scheduler.md`](../backlog/194-fix-daemon-rehydration-and-scheduler.md)
+**Linked task:** [`docs/tasks/completed/194-fix-daemon-rehydration-and-scheduler.md`](../completed/194-fix-daemon-rehydration-and-scheduler.md)
 **Written:** 2026-12-30
 **Status:** ready for implementation
 

@@ -1,6 +1,6 @@
 # Test Spec 181: Align `internal/memoryguard` client with the real `memory-guard` Unix socket, Principal identity, and quarantine/read-redaction contracts
 
-**Linked task:** [`docs/tasks/backlog/181-align-memoryguard-client-with-real-contract.md`](../backlog/181-align-memoryguard-client-with-real-contract.md)
+**Linked task:** [`docs/tasks/completed/181-align-memoryguard-client-with-real-contract.md`](../completed/181-align-memoryguard-client-with-real-contract.md)
 **Written:** 2026-10-31
 **Status:** ready for implementation
 

@@ -1,6 +1,6 @@
 # Test Spec 187: Execute executors and gate steps per command inside `sandbox.Runner` and stop retries on cancel
 
-**Linked task:** [`docs/tasks/backlog/187-sandboxed-per-command-execution.md`](../backlog/187-sandboxed-per-command-execution.md)
+**Linked task:** [`docs/tasks/completed/187-sandboxed-per-command-execution.md`](../completed/187-sandboxed-per-command-execution.md)
 **Written:** 2026-12-30
 **Status:** ready for implementation
 

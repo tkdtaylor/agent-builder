@@ -27,7 +27,7 @@ echo "# Roadmap" > "$SANDBOX_DIR/task_root/docs/plans/roadmap.md"
 echo "module test" > "$SANDBOX_DIR/task_root/go.mod"
 
 # Write shims to bypass validation/scanners
-for shim in git dep-scan code-scanner golangci-lint armor gods; do
+for shim in git dep-scan code-scanner golangci-lint armor; do
   echo -e "#!/bin/sh\nexit 0" > "$SANDBOX_DIR/shims/$shim"
   chmod +x "$SANDBOX_DIR/shims/$shim"
 done

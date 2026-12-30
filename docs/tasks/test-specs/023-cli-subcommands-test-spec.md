@@ -1,6 +1,6 @@
 # Test Spec 023: CLI subcommand surface (run / version / verify)
 
-**Linked task:** [`docs/tasks/backlog/023-cli-subcommands.md`](../backlog/023-cli-subcommands.md)
+**Linked task:** [`docs/tasks/completed/023-cli-subcommands.md`](../completed/023-cli-subcommands.md)
 **Written:** 2026-06-04
 **Status:** ready for implementation
 

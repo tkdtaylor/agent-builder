@@ -1,6 +1,6 @@
 # Test spec — Task 143: Claude completer resolves subscription OAuth from disk
 
-**Task:** `docs/tasks/backlog/143-claude-completer-ondisk-oauth.md`
+**Linked task:** [`docs/tasks/completed/143-claude-completer-ondisk-oauth.md`](../completed/143-claude-completer-ondisk-oauth.md)
 **Relates to:** ADR 059 (single-shot Completer + `ask`), ADR 033 (auth preference order), tasks 135–137
 (Claude/agy completers + `ask`), task 101 (`claudeEnv` HOME isolation + local-entry auth).
 

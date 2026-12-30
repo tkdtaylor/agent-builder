@@ -1,6 +1,6 @@
 # Test Spec 121: Blocked-action feedback + reevaluation
 
-**Linked task:** [`docs/tasks/backlog/121-orchestrate-blocked-action-feedback.md`](../backlog/121-orchestrate-blocked-action-feedback.md)
+**Linked task:** [`docs/tasks/completed/121-orchestrate-blocked-action-feedback.md`](../completed/121-orchestrate-blocked-action-feedback.md)
 **Written:** 2026-06-29
 **ADR:** [055](../../architecture/decisions/055-orchestrate-plan-derived-authorization.md) (seam 4)
 

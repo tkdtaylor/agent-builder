@@ -1,6 +1,6 @@
 # Test spec — Task 082: agent-builder worker recipe (code-authoring worker)
 
-**Linked task:** `docs/tasks/backlog/082-agent-builder-worker-recipe.md`
+**Linked task:** [`docs/tasks/completed/082-agent-builder-worker-recipe.md`](../completed/082-agent-builder-worker-recipe.md)
 **Written:** 2026-06-27
 **Expanded:** 2026-06-28 (open questions resolved by ADR 047)
 **Status:** complete

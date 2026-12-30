@@ -1,6 +1,6 @@
 # Test spec — Task 106: Fix Ollama native tool-call arguments decoding (object, not string)
 
-**Linked task:** `docs/tasks/backlog/106-fix-ollama-toolcall-args.md`
+**Linked task:** [`docs/tasks/completed/106-fix-ollama-toolcall-args.md`](../completed/106-fix-ollama-toolcall-args.md)
 **Written:** 2026-06-28
 **Status:** ready
 

@@ -1,6 +1,6 @@
 # Test spec — Task 097: Telegram channel adapter security hardening
 
-**Linked task:** `docs/tasks/backlog/097-telegram-security-hardening.md`
+**Linked task:** [`docs/tasks/completed/097-telegram-security-hardening.md`](../completed/097-telegram-security-hardening.md)
 **Written:** 2026-06-27
 **Status:** ready
 

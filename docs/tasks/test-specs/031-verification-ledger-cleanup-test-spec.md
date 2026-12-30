@@ -1,6 +1,6 @@
 # Test Spec 031: verification ledger cleanup
 
-**Linked task:** [`docs/tasks/backlog/031-verification-ledger-cleanup.md`](../backlog/031-verification-ledger-cleanup.md)
+**Linked task:** [`docs/tasks/completed/031-verification-ledger-cleanup.md`](../completed/031-verification-ledger-cleanup.md)
 **Written:** 2026-06-05
 **Status:** ready
 

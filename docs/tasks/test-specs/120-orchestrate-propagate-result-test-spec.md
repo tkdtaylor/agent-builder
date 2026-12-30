@@ -1,6 +1,6 @@
 # Test Spec 120: Propagate the worker's real result
 
-**Linked task:** [`docs/tasks/backlog/120-orchestrate-propagate-result.md`](../backlog/120-orchestrate-propagate-result.md)
+**Linked task:** [`docs/tasks/completed/120-orchestrate-propagate-result.md`](../completed/120-orchestrate-propagate-result.md)
 **Written:** 2026-06-29
 **ADR:** [055](../../architecture/decisions/055-orchestrate-plan-derived-authorization.md) (seam 3)
 

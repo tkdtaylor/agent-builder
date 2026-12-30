@@ -1,6 +1,6 @@
 # Test Spec 170: pause a sub-goal dispatch on `require_approval`, recorded in RunStore
 
-**Linked task:** [`docs/tasks/backlog/170-approval-pause-on-require-approval.md`](../backlog/170-approval-pause-on-require-approval.md)
+**Linked task:** [`docs/tasks/completed/170-approval-pause-on-require-approval.md`](../completed/170-approval-pause-on-require-approval.md)
 **Written:** 2026-07-11
 **Status:** ready for implementation
 

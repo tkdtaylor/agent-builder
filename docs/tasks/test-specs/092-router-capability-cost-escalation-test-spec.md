@@ -1,6 +1,6 @@
 # Test spec — Task 092: Router + capability/cost model + escalation-ladder integration
 
-**Linked task:** `docs/tasks/backlog/092-router-capability-cost-escalation.md`
+**Linked task:** [`docs/tasks/completed/092-router-capability-cost-escalation.md`](../completed/092-router-capability-cost-escalation.md)
 **Written:** 2026-06-27
 **Status:** ready
 

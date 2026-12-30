@@ -1,6 +1,6 @@
 # Test Spec 149: `agent-cli send` — seal + sign a command and POST it to Telegram
 
-**Linked task:** [`docs/tasks/backlog/149-agent-cli-send.md`](../backlog/149-agent-cli-send.md)
+**Linked task:** [`docs/tasks/completed/149-agent-cli-send.md`](../completed/149-agent-cli-send.md)
 **Written:** 2026-07-01
 **Status:** ready for implementation
 

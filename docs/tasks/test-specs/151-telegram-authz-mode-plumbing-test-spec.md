@@ -1,7 +1,7 @@
 # Test Spec 151: Telegram auth-mode config plumbing + `envelope`/`disabled`/`allowlist` modes + persisted approved-sender store
 
-**Linked task:** [`docs/tasks/backlog/151-telegram-authz-mode-plumbing.md`](../backlog/151-telegram-authz-mode-plumbing.md)
-**Governing ADR:** [`docs/architecture/decisions/063-telegram-sender-id-channel-auth-modes.md`](../architecture/decisions/063-telegram-sender-id-channel-auth-modes.md)
+**Linked task:** [`docs/tasks/completed/151-telegram-authz-mode-plumbing.md`](../completed/151-telegram-authz-mode-plumbing.md)
+**Governing ADR:** [`docs/architecture/decisions/063-telegram-sender-id-channel-auth-modes.md`](../../architecture/decisions/063-telegram-sender-id-channel-auth-modes.md)
 **Written:** 2026-07-01
 **Status:** ready for implementation
 

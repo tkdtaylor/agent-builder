@@ -1,6 +1,6 @@
 # Test spec — Task 088: Vault-brokered per-provider auth
 
-**Linked task:** `docs/tasks/backlog/088-vault-per-provider-auth.md`
+**Linked task:** [`docs/tasks/completed/088-vault-per-provider-auth.md`](../completed/088-vault-per-provider-auth.md)
 **Written:** 2026-06-27
 **Status:** ready
 

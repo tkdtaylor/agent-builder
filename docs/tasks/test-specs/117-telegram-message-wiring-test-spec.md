@@ -1,6 +1,6 @@
 # Test spec — Task 117: Telegram wiring (message-aware)
 
-**Linked task:** `docs/tasks/backlog/117-telegram-message-wiring.md`
+**Linked task:** [`docs/tasks/completed/117-telegram-message-wiring.md`](../completed/117-telegram-message-wiring.md)
 **Written:** 2026-06-28
 **Status:** ready
 **Governing ADRs:** ADR 054 §2/§Recommended-decomposition (Telegram `Adapter` emits typed

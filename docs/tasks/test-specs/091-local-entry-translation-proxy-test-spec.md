@@ -1,6 +1,6 @@
 # Test spec — Task 091: Local entry + translation-proxy seam
 
-**Linked task:** `docs/tasks/backlog/091-local-entry-translation-proxy.md`
+**Linked task:** [`docs/tasks/completed/091-local-entry-translation-proxy.md`](../completed/091-local-entry-translation-proxy.md)
 **Written:** 2026-06-27
 **Status:** ready
 

@@ -1,6 +1,6 @@
 # Test spec — Task 089: Codex harness adapter
 
-**Linked task:** `docs/tasks/backlog/089-codex-harness-adapter.md`
+**Linked task:** [`docs/tasks/completed/089-codex-harness-adapter.md`](../completed/089-codex-harness-adapter.md)
 **Written:** 2026-06-27
 **Status:** ready
 

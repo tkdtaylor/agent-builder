@@ -1,6 +1,6 @@
 # Test spec — Task 084: memory-guard adoption (orchestrator goal/fleet state)
 
-**Linked task:** `docs/tasks/backlog/084-memory-guard-adoption.md`
+**Linked task:** [`docs/tasks/completed/084-memory-guard-adoption.md`](../completed/084-memory-guard-adoption.md)
 **Written:** 2026-06-27
 **Expanded:** 2026-06-28 (full acceptance criteria; stub binary IPC transport; ADR 049)
 **Status:** active

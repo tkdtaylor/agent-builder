@@ -1,6 +1,6 @@
 # Test Spec 172: `DurableStore[P]`, a memory-guard-gated, crash-safe cross-session memory store
 
-**Linked task:** [`docs/tasks/backlog/172-persistent-memory-store.md`](../backlog/172-persistent-memory-store.md)
+**Linked task:** [`docs/tasks/completed/172-persistent-memory-store.md`](../completed/172-persistent-memory-store.md)
 **Written:** 2026-07-11
 **Status:** ready for implementation
 

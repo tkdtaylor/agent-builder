@@ -1,6 +1,6 @@
 # Test spec — Task 069: verify-checkpoint CLI surface
 
-**Linked task:** `docs/tasks/backlog/069-verify-checkpoint-surface.md`
+**Linked task:** [`docs/tasks/completed/069-verify-checkpoint-surface.md`](../completed/069-verify-checkpoint-surface.md)
 **Written:** 2026-06-19
 **Status:** ready
 

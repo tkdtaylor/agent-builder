@@ -1,6 +1,6 @@
 # Test spec — Task 074: F-006 fitness — policy-isolation (`fitness-policy-isolation`)
 
-**Linked task:** `docs/tasks/backlog/074-fitness-policy-isolation.md`
+**Linked task:** [`docs/tasks/completed/074-fitness-policy-isolation.md`](../completed/074-fitness-policy-isolation.md)
 **Written:** 2026-06-19
 **Status:** ready
 

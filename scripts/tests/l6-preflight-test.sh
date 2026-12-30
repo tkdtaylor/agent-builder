@@ -89,7 +89,6 @@ make_stub_dir() {
     local present_tools=()
     local skip_tools=()
     local podman_mode="rootless_ok"
-    local srt_mode="ok"
     local git_mode="remote_ok"
     local make_mode="ok"
 
@@ -100,8 +99,6 @@ make_stub_dir() {
             podman_rootless_ok)     podman_mode="rootless_ok" ;;
             podman_rootless_fail)   podman_mode="rootless_fail" ;;
             podman_rootless_error)  podman_mode="rootless_error" ;;
-            srt_snap)               srt_mode="snap" ;;
-            srt_generic_fail)       srt_mode="generic_fail" ;;
             git_remote_ok)          git_mode="remote_ok" ;;
             git_remote_empty)       git_mode="remote_empty" ;;
             git_missing)            git_mode="missing" ;;
@@ -160,32 +157,6 @@ PODMAN_ERR
         chmod +x "$tmpdir/podman"
     fi
 
-    # srt stub
-    local is_skipped_srt=0
-    for s in "${skip_tools[@]}"; do [ "$s" = "srt" ] && is_skipped_srt=1 && break; done
-    if [ "$is_skipped_srt" -eq 0 ]; then
-        case "$srt_mode" in
-            ok)
-                printf '#!/bin/sh\nexit 0\n' > "$tmpdir/srt"
-                ;;
-            snap)
-                cat > "$tmpdir/srt" <<'SRT_SNAP'
-#!/bin/sh
-echo "snap-confine has elevated permissions and is not confined"
-exit 1
-SRT_SNAP
-                ;;
-            generic_fail)
-                cat > "$tmpdir/srt" <<'SRT_GENERIC'
-#!/bin/sh
-echo "some other error occurred"
-exit 1
-SRT_GENERIC
-                ;;
-        esac
-        chmod +x "$tmpdir/srt"
-    fi
-
     # git stub
     if [ "$git_mode" != "missing" ]; then
         case "$git_mode" in
@@ -238,7 +209,7 @@ MAKE_OK
     printf '%s' "$tmpdir"
 }
 
-# ─── TC-043-01: all prerequisites present — READY, exit 0 ────────────────────
+# TC-043-01: all prerequisites present - READY, exit 0
 
 run_tc043_01() {
     local tc="TC-043-01"
@@ -259,8 +230,8 @@ run_tc043_01() {
 
     local ok=1
 
-    # All prerequisite rows should show PASS
-    for tool in podman runsc bwrap srt claude gh; do
+    # All prerequisite rows should show PASS (srt and gods retired)
+    for tool in podman runsc bwrap claude gh; do
         if ! printf '%s' "$output" | grep -qE "PASS.*$tool|$tool.*PASS"; then
             tc_fail "$tc" "expected PASS for $tool; got:\n$output"
             ok=0
@@ -272,8 +243,6 @@ run_tc043_01() {
         tc_fail "$tc" "expected PASS for git-remote check; got:\n$output"
         ok=0
     fi
-
-    # podman rootless row should PASS (covered by podman PASS above or a separate row)
 
     # Final line must be READY
     if ! printf '%s' "$output" | grep -qE "^READY$"; then
@@ -290,7 +259,7 @@ run_tc043_01() {
     [ "$ok" -eq 1 ] && tc_pass "$tc"
 }
 
-# ─── TC-043-02: single missing tool — MISSING row, NOT READY, exit non-zero ──
+# TC-043-02: single missing tool - MISSING row, NOT READY, exit non-zero
 
 run_tc043_02() {
     local tc="TC-043-02"
@@ -341,81 +310,40 @@ run_tc043_02() {
     [ "$ok" -eq 1 ] && tc_pass "$tc"
 }
 
-# ─── TC-043-03: snap-confine srt — FAIL with snap-specific hint ───────────────
+# TC-043-03 / TC-197-03: retired srt and gods are not demanded by preflight
 
 run_tc043_03() {
     local tc="TC-043-03"
-
-    # Part A: snap-confine srt → FAIL with snap-specific hint
-    local tmpdir_a
-    tmpdir_a="$(make_stub_dir \
+    local tmpdir
+    tmpdir="$(make_stub_dir \
         present:runsc \
         present:bwrap \
         present:claude \
         present:gh \
-        srt_snap \
+        missing:srt \
+        missing:gods \
         podman_rootless_ok \
         git_remote_ok \
         make_ok)"
 
-    local output_a exit_code_a
-    output_a="$(L6_PREFLIGHT_PATH="$tmpdir_a" bash "$PREFLIGHT" 2>&1)" && exit_code_a=$? || exit_code_a=$?
-    rm -rf "$tmpdir_a"
+    local output exit_code
+    output="$(L6_PREFLIGHT_PATH="$tmpdir" bash "$PREFLIGHT" 2>&1)" && exit_code=$? || exit_code=$?
+    rm -rf "$tmpdir"
 
     local ok=1
 
-    # srt row must be FAIL (not MISSING — binary is present but unusable)
-    if ! printf '%s' "$output_a" | grep -qiE "FAIL.*srt|srt.*FAIL"; then
-        tc_fail "$tc" "Part A: expected FAIL for srt (snap-confine); got:\n$output_a"
-        ok=0
-    fi
-    # Must NOT be MISSING (binary is present)
-    if printf '%s' "$output_a" | grep -qiE "MISSING.*srt|srt.*MISSING"; then
-        tc_fail "$tc" "Part A: srt row should be FAIL not MISSING; got:\n$output_a"
+    if printf '%s' "$output" | grep -qiE '\b(srt|gods)\b'; then
+        tc_fail "$tc" "preflight should not emit retired srt or gods rows; got:\n$output"
         ok=0
     fi
 
-    # The hint must mention snap
-    if ! printf '%s' "$output_a" | grep -qiE "(snap-confine|snap)"; then
-        tc_fail "$tc" "Part A: expected snap-specific remediation hint; got:\n$output_a"
+    if ! printf '%s' "$output" | grep -qE "^READY$"; then
+        tc_fail "$tc" "expected READY when srt and gods are absent; got:\n$output"
         ok=0
     fi
 
-    # NOT READY and non-zero exit
-    if ! printf '%s' "$output_a" | grep -qE "NOT READY"; then
-        tc_fail "$tc" "Part A: expected NOT READY verdict; got:\n$output_a"
-        ok=0
-    fi
-    if [ "$exit_code_a" -eq 0 ]; then
-        tc_fail "$tc" "Part A: expected non-zero exit; got 0; output:\n$output_a"
-        ok=0
-    fi
-
-    # Part B: generic-fail srt → FAIL but NOT snap-specific hint
-    local tmpdir_b
-    tmpdir_b="$(make_stub_dir \
-        present:runsc \
-        present:bwrap \
-        present:claude \
-        present:gh \
-        srt_generic_fail \
-        podman_rootless_ok \
-        git_remote_ok \
-        make_ok)"
-
-    local output_b exit_code_b
-    output_b="$(L6_PREFLIGHT_PATH="$tmpdir_b" bash "$PREFLIGHT" 2>&1)" && exit_code_b=$? || exit_code_b=$?
-    rm -rf "$tmpdir_b"
-
-    # srt row should still be FAIL, but the snap-confine hint should NOT appear
-    if ! printf '%s' "$output_b" | grep -qiE "FAIL.*srt|srt.*FAIL"; then
-        tc_fail "$tc" "Part B: expected FAIL for srt (generic); got:\n$output_b"
-        ok=0
-    fi
-    # Snap-specific hint should NOT appear for generic errors
-    # Note: we check for "snap-confine" specifically (the key phrase) not just "snap"
-    if printf '%s' "$output_b" | grep -qi "snap-confine"; then
-        tc_fail "$tc" "Part B: snap-confine hint should NOT appear for generic srt error; got:\n$output_b"
+    if [ "$exit_code" -ne 0 ]; then
+        tc_fail "$tc" "expected exit 0 when srt and gods are absent; got $exit_code; output:\n$output"
         ok=0
     fi
 

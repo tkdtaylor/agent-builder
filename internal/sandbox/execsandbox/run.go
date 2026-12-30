@@ -574,7 +574,7 @@ func renderCommand(cmd []string) string {
 }
 
 // shellQuote unconditionally wraps s in single quotes and escapes internal
-// single quotes as '\'' so shell metacharacters are never interpreted.
+// single quotes as '\” so shell metacharacters are never interpreted.
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 }

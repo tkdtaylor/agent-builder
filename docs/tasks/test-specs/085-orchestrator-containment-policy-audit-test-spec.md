@@ -1,6 +1,6 @@
 # Test spec — Task 085: Orchestrator self-containment + policy gating + fleet audit
 
-**Linked task:** `docs/tasks/backlog/085-orchestrator-containment-policy-audit.md`
+**Linked task:** [`docs/tasks/completed/085-orchestrator-containment-policy-audit.md`](../completed/085-orchestrator-containment-policy-audit.md)
 **Written:** 2026-06-27 (stub); **expanded:** 2026-06-28
 **Status:** active — prereqs 081/083/084 merged; expanded per ADR 050.
 **Governing ADR:** ADR 050 (orchestrator policy schema + scope of the three controls);

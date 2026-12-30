@@ -1,6 +1,6 @@
 # Test Spec 191: Fix `StructuredPlanner` fold preservation, `targetsOwnRepo` base-config check, and skill keyword matching
 
-**Linked task:** [`docs/tasks/backlog/191-planner-fold-brightline-and-skill-keywords.md`](../backlog/191-planner-fold-brightline-and-skill-keywords.md)
+**Linked task:** [`docs/tasks/completed/191-planner-fold-brightline-and-skill-keywords.md`](../completed/191-planner-fold-brightline-and-skill-keywords.md)
 **Written:** 2026-12-30
 **Status:** ready for implementation
 

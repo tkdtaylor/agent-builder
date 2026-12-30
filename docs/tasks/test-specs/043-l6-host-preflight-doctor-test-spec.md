@@ -1,6 +1,6 @@
 # Test Spec 043: L6 host preflight doctor
 
-**Linked task:** [`docs/tasks/backlog/043-l6-host-preflight-doctor.md`](../backlog/043-l6-host-preflight-doctor.md)
+**Linked task:** [`docs/tasks/completed/043-l6-host-preflight-doctor.md`](../completed/043-l6-host-preflight-doctor.md)
 **Written:** 2026-06-16
 **Status:** ready
 

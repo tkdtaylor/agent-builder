@@ -1,6 +1,6 @@
 # Test Spec 169: bounded re-plan loop with RunStore-persisted attempt budget and escalation
 
-**Linked task:** [`docs/tasks/backlog/169-sustained-autonomy-loop.md`](../backlog/169-sustained-autonomy-loop.md)
+**Linked task:** [`docs/tasks/completed/169-sustained-autonomy-loop.md`](../completed/169-sustained-autonomy-loop.md)
 **Written:** 2026-07-11
 **Status:** ready for implementation
 

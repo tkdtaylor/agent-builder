@@ -1,6 +1,6 @@
 # Test Spec 037: Phase 1 end-to-end acceptance
 
-**Linked task:** [`docs/tasks/backlog/037-phase1-end-to-end-acceptance.md`](../backlog/037-phase1-end-to-end-acceptance.md)
+**Linked task:** [`docs/tasks/completed/037-phase1-end-to-end-acceptance.md`](../completed/037-phase1-end-to-end-acceptance.md)
 **Written:** 2026-06-16
 **Status:** ready
 

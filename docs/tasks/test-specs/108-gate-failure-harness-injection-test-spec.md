@@ -1,6 +1,6 @@
 # Test spec — Task 108: Gate-failure feedback: harness prompt injection (all 4 executors)
 
-**Linked task:** `docs/tasks/backlog/108-gate-failure-harness-injection.md`  
+**Linked task:** [`docs/tasks/completed/108-gate-failure-harness-injection.md`](../completed/108-gate-failure-harness-injection.md)  
 **Written:** 2026-06-28  
 **Status:** ready  
 **Governing ADR:** ADR 052 (gate-failure feedback contract)  

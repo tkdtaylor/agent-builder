@@ -1,6 +1,6 @@
 # Test Spec 176: ADR 066 + the `internal/skill` registry seam
 
-**Linked task:** [`docs/tasks/backlog/176-skill-system-adr-and-seam.md`](../backlog/176-skill-system-adr-and-seam.md)
+**Linked task:** [`docs/tasks/completed/176-skill-system-adr-and-seam.md`](../completed/176-skill-system-adr-and-seam.md)
 **Written:** 2026-07-11
 **Status:** ready for implementation
 

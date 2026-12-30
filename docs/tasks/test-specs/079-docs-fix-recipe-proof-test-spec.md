@@ -1,6 +1,6 @@
 # Test spec — Task 079: Docs-fix recipe (second proof recipe)
 
-**Linked task:** `docs/tasks/backlog/079-docs-fix-recipe-proof.md`
+**Linked task:** [`docs/tasks/completed/079-docs-fix-recipe-proof.md`](../completed/079-docs-fix-recipe-proof.md)
 **Written:** 2026-06-27
 **Status:** ready
 

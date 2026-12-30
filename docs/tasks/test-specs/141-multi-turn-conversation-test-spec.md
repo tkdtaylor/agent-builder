@@ -1,6 +1,6 @@
 # Test spec — Task 141: multi-turn conversation for KindAnswer goals
 
-**Task:** `docs/tasks/backlog/141-multi-turn-conversation.md`
+**Linked task:** [`docs/tasks/completed/141-multi-turn-conversation.md`](../completed/141-multi-turn-conversation.md)
 **Relates to:** ADR 060 §6, tasks 139/140, tasks 115/128.
 
 ## Context

@@ -1,6 +1,6 @@
 # Test Spec 154: classify AEAD/decryption failures with a sentinel in `internal/envelope`
 
-**Linked task:** [`docs/tasks/backlog/154-envelope-decryption-failure-sentinel.md`](../backlog/154-envelope-decryption-failure-sentinel.md)
+**Linked task:** [`docs/tasks/completed/154-envelope-decryption-failure-sentinel.md`](../completed/154-envelope-decryption-failure-sentinel.md)
 **Written:** 2026-07-01
 **Status:** ready for implementation
 

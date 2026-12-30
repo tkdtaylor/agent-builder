@@ -46,8 +46,8 @@ func TestTC192_01_BaseConfigFromEnvAndBuiltInRecipeRegistration(t *testing.T) {
 	}
 
 	env := map[string]string{
-		EnvRunTimeout:                                         "30s",
-		EnvMaxAttempts:                                        "2",
+		EnvRunTimeout:  "30s",
+		EnvMaxAttempts: "2",
 		"AGENT_BUILDER_REGISTRY_LOCAL_OLLAMA_ENABLED":         "true",
 		"AGENT_BUILDER_REGISTRY_LOCAL_OLLAMA_HARNESS":         "ollama-native",
 		"AGENT_BUILDER_REGISTRY_LOCAL_OLLAMA_ENDPOINT":        "http://127.0.0.1:11434",

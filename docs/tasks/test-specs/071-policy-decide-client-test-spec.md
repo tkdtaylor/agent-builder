@@ -1,6 +1,6 @@
 # Test spec — Task 071: `internal/policy` decide client + AuthZEN types
 
-**Linked task:** `docs/tasks/backlog/071-policy-decide-client.md`
+**Linked task:** [`docs/tasks/completed/071-policy-decide-client.md`](../completed/071-policy-decide-client.md)
 **Written:** 2026-06-19
 **Status:** ready
 

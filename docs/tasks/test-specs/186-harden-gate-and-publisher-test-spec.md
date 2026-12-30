@@ -1,6 +1,6 @@
 # Test Spec 186: Reorder and harden `Gate` steps and `Publisher` ref/hook safety
 
-**Linked task:** [`docs/tasks/backlog/186-harden-gate-and-publisher.md`](../backlog/186-harden-gate-and-publisher.md)
+**Linked task:** [`docs/tasks/completed/186-harden-gate-and-publisher.md`](../completed/186-harden-gate-and-publisher.md)
 **Written:** 2026-12-30
 **Status:** ready for implementation
 

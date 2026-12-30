@@ -1,6 +1,6 @@
 # Test spec — Task 135: Claude single-shot completer (`claude -p`)
 
-**Task:** `docs/tasks/backlog/135-claude-single-shot-completer.md`
+**Linked task:** [`docs/tasks/completed/135-claude-single-shot-completer.md`](../completed/135-claude-single-shot-completer.md)
 **Relates to:** ADR 059 (general single-shot path), ADR 053 (Completer seam), `claude_cli.go` (`claude -p`, `claudeEnv`, `NewClaudeCLIFromEntry`).
 
 ## Context

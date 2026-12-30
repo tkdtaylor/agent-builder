@@ -1,6 +1,6 @@
 # Test Spec 034: branch and PR publication
 
-**Linked task:** [`docs/tasks/backlog/034-branch-pr-publication.md`](../backlog/034-branch-pr-publication.md)
+**Linked task:** [`docs/tasks/completed/034-branch-pr-publication.md`](../completed/034-branch-pr-publication.md)
 **Written:** 2026-06-05
 **Status:** ready
 

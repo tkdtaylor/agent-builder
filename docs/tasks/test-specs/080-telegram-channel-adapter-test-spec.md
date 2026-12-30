@@ -1,6 +1,6 @@
 # Test spec — Task 080: Telegram channel adapter + armor guard
 
-**Linked task:** `docs/tasks/backlog/080-telegram-channel-adapter.md`
+**Linked task:** [`docs/tasks/completed/080-telegram-channel-adapter.md`](../completed/080-telegram-channel-adapter.md)
 **Written:** 2026-06-27
 **Revised:** 2026-06-27 — expanded from stub to ready; open questions resolved by ADR 045;
   scoped to consume `internal/envelope` (task 096) rather than defining envelope primitives;

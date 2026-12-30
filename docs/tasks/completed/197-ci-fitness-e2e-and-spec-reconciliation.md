@@ -2,7 +2,7 @@
 
 **Project:** agent-builder
 **Created:** 2026-12-30
-**Status:** ready
+**Status:** completed
 **Model tier:** balanced
 
 ## Goal
@@ -28,7 +28,7 @@ Add automated GitHub Actions CI running `-race` and `make check`, close scan gap
 ## Readiness gate
 
 - [x] Test spec `docs/tasks/test-specs/197-ci-fitness-e2e-and-spec-reconciliation-test-spec.md` exists
-- [ ] Tasks 185 through 196 merged
+- [x] Tasks 185 through 196 merged
 
 ## Implementation outline
 
@@ -41,10 +41,10 @@ Add automated GitHub Actions CI running `-race` and `make check`, close scan gap
 
 ## Acceptance criteria
 
-- [ ] [REQ-197-01] TC-197-01: `.github/workflows/ci.yml` is valid and `make check` runs with `-race` and 0 failures.
-- [ ] [REQ-197-02] TC-197-02/03: Widened `F-002`/`F-010`, `spec-coverage-check.py`, and `l6-preflight.sh`/`l6-probe.sh` pass all positive and negative tests.
-- [ ] [REQ-197-03] TC-197-04: Compiled-binary E2E suite passes for `ask`, `general-task`, `orchestrate`, and `daemon` with clean `filteredEnv` isolation.
-- [ ] [REQ-197-04] TC-197-05: Programmatic spec-drift assertions, relative-link checks, and `make fitness-diagrams-render` pass.
+- [x] [REQ-197-01] TC-197-01: `.github/workflows/ci.yml` is valid and `make check` runs with `-race` and 0 failures.
+- [x] [REQ-197-02] TC-197-02/03: Widened `F-002`/`F-010`, `spec-coverage-check.py`, and `l6-preflight.sh`/`l6-probe.sh` pass all positive and negative tests.
+- [x] [REQ-197-03] TC-197-04: Compiled-binary E2E suite passes for `ask`, `general-task`, `orchestrate`, and `daemon` with clean `filteredEnv` isolation.
+- [x] [REQ-197-04] TC-197-05: Programmatic spec-drift assertions, relative-link checks, and `make fitness-diagrams-render` pass.
 
 ## Verification plan
 

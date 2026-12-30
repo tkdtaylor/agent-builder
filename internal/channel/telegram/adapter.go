@@ -430,13 +430,13 @@ func (a *Adapter) processPlaintext(update Update, plaintext []byte) (supervisor.
 //   - Replies to any cached message (whether the original inbound goal message or an
 //     outbound clarification/plan/sub-goal prompt recorded in GoalCache) resolve
 //     replyToGoalID via (chatID, reply_to_message.message_id):
-//     * "approve" / "deny" -> MsgApprove / MsgDeny with TaskID="" (plan-level approval)
-//     * "approve <taskID>" / "deny <taskID>" -> MsgApprove / MsgDeny with TaskID=<taskID>
-//     * "confirm" / "go" / "proceed" (bare) -> MsgConfirm
-//     * "cancel" -> MsgCancel
-//     * "status" -> MsgStatus
-//     * "info <text>" -> MsgInfo with Text=<text>
-//     * Any other reply text -> MsgInfo with GoalID=replyToGoalID and Text=trimmed text
+//   - "approve" / "deny" -> MsgApprove / MsgDeny with TaskID="" (plan-level approval)
+//   - "approve <taskID>" / "deny <taskID>" -> MsgApprove / MsgDeny with TaskID=<taskID>
+//   - "confirm" / "go" / "proceed" (bare) -> MsgConfirm
+//   - "cancel" -> MsgCancel
+//   - "status" -> MsgStatus
+//   - "info <text>" -> MsgInfo with Text=<text>
+//   - Any other reply text -> MsgInfo with GoalID=replyToGoalID and Text=trimmed text
 //   - When not replying to a cached message (replyToGoalID == ""), "status" / "info" /
 //     "cancel" retain their standalone command behavior, while bare "confirm", "approve",
 //     "deny", and any other free-form text derive MsgNewGoal with GoalID "tg-<chatID>-<msgID>".

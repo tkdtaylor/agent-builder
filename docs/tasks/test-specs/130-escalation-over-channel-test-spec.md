@@ -1,6 +1,6 @@
 # Test Spec 130: Escalation over the channel — reporterStatusWriter
 
-**Linked task:** [`docs/tasks/backlog/130-escalation-over-channel.md`](../backlog/130-escalation-over-channel.md)
+**Linked task:** [`docs/tasks/completed/130-escalation-over-channel.md`](../completed/130-escalation-over-channel.md)
 **Written:** 2026-06-29
 **ADR:** 058 — Conversational human-gated orchestrate front door (extends ADR 054/055/046)
 

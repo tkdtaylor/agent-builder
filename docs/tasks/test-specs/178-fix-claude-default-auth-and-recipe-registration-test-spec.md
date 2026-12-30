@@ -1,6 +1,6 @@
 # Test Spec 178: Fix synthesized `claude-default` completer auth and register all built-in recipes and skills
 
-**Linked task:** [`docs/tasks/backlog/178-fix-claude-default-auth-and-recipe-registration.md`](../backlog/178-fix-claude-default-auth-and-recipe-registration.md)
+**Linked task:** [`docs/tasks/completed/178-fix-claude-default-auth-and-recipe-registration.md`](../completed/178-fix-claude-default-auth-and-recipe-registration.md)
 **Written:** 2026-10-31
 **Status:** ready for implementation
 

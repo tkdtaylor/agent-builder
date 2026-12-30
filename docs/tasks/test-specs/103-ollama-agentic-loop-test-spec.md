@@ -1,6 +1,6 @@
 # Test spec — Task 103: Ollama agentic tool-execution loop
 
-**Linked task:** `docs/tasks/backlog/103-ollama-agentic-loop.md`
+**Linked task:** [`docs/tasks/completed/103-ollama-agentic-loop.md`](../completed/103-ollama-agentic-loop.md)
 **Written:** 2026-06-28
 **Status:** ready
 

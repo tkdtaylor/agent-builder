@@ -1,6 +1,6 @@
 # Test spec — Task 098: Outbound channel Reporter seam
 
-**Linked task:** `docs/tasks/backlog/098-outbound-reporter-seam.md`
+**Linked task:** [`docs/tasks/completed/098-outbound-reporter-seam.md`](../completed/098-outbound-reporter-seam.md)
 **Written:** 2026-06-28
 **Status:** ready
 

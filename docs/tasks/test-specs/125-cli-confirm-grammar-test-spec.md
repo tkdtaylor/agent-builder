@@ -1,6 +1,6 @@
 # Test Spec 125: CLI confirm grammar
 
-**Linked task:** [`docs/tasks/backlog/125-cli-confirm-grammar.md`](../backlog/125-cli-confirm-grammar.md)
+**Linked task:** [`docs/tasks/completed/125-cli-confirm-grammar.md`](../completed/125-cli-confirm-grammar.md)
 **Written:** 2026-06-29
 **ADR:** 058 — Conversational human-gated orchestrate front door (extends ADR 054/055/046)
 

@@ -18,7 +18,7 @@ import (
 
 // TestTC185_01_ExecSandboxQuotesAllMetacharacters verifies that execsandbox
 // single-quotes every command argument unconditionally (escaping internal
-// single quotes as '\'') so whitespace-free metacharacters cannot inject
+// single quotes as '\”) so whitespace-free metacharacters cannot inject
 // shell operators into /payload.sh.
 // TC-185-01 (REQ-185-01).
 func TestTC185_01_ExecSandboxQuotesAllMetacharacters(t *testing.T) {

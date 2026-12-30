@@ -1,6 +1,6 @@
 # Test Spec 042: fitness-audit-isolation (F-005)
 
-**Linked task:** [`docs/tasks/backlog/042-fitness-audit-isolation.md`](../backlog/042-fitness-audit-isolation.md)
+**Linked task:** [`docs/tasks/completed/042-fitness-audit-isolation.md`](../completed/042-fitness-audit-isolation.md)
 **Written:** 2026-06-16
 **Status:** ready
 

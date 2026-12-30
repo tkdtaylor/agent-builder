@@ -1,6 +1,6 @@
 # Test Spec 053: live publisher test (TC-034)
 
-**Linked task:** [`docs/tasks/backlog/053-live-publisher-test-tc034.md`](../backlog/053-live-publisher-test-tc034.md)
+**Linked task:** [`docs/tasks/completed/053-live-publisher-test-tc034.md`](../completed/053-live-publisher-test-tc034.md)
 **Written:** 2026-06-17
 **Status:** ready
 

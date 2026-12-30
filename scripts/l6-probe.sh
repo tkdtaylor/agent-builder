@@ -335,9 +335,9 @@ EOF
 HAS_PODMAN=0
 HAS_PODMAN_ROOTLESS=0
 HAS_RUNSC=0
-HAS_SRT=0
+HAS_BWRAP=0
 HAS_CLAUDE=0
-HAS_ANTHROPIC_API_KEY=0
+HAS_CLAUDE_AUTH=0
 HAS_GH=0
 HAS_GIT_REMOTE=0
 
@@ -350,17 +350,20 @@ if [ "$HAS_PODMAN" -eq 1 ]; then
     fi
 fi
 
-command -v runsc > /dev/null 2>&1 && HAS_RUNSC=1 || true
-command -v srt   > /dev/null 2>&1 && HAS_SRT=1   || true
+command -v runsc  > /dev/null 2>&1 && HAS_RUNSC=1  || true
+command -v bwrap  > /dev/null 2>&1 && HAS_BWRAP=1  || true
 command -v claude > /dev/null 2>&1 && HAS_CLAUDE=1 || true
 
-# ANTHROPIC_API_KEY detection using only bash built-ins (no tr/sed/awk/grep)
-# to work even when PATH is restricted to stub binaries in test mode
-if [ -n "${ANTHROPIC_API_KEY:-}" ]; then
-    _key="${ANTHROPIC_API_KEY}"
-    _key="${_key// /}"  # Remove all spaces using parameter expansion
-    [ -n "$_key" ] && HAS_ANTHROPIC_API_KEY=1 || true
-fi
+# Claude credential detection (ADR 033, Task 197): accept either
+# ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN using only bash built-ins
+# (no tr/sed/awk/grep) so it works under stubbed PATHs.
+for _raw_cred in "${ANTHROPIC_API_KEY:-}" "${CLAUDE_CODE_OAUTH_TOKEN:-}"; do
+    _trimmed="${_raw_cred// /}"
+    if [ -n "$_trimmed" ]; then
+        HAS_CLAUDE_AUTH=1
+        break
+    fi
+done
 
 command -v gh    > /dev/null 2>&1 && HAS_GH=1    || true
 
@@ -369,29 +372,25 @@ if command -v git > /dev/null 2>&1; then
     [ -n "$remote_out" ] && HAS_GIT_REMOTE=1 || true
 fi
 
-# In dry-run mode, treat all tools as present so ordering/gating logic is testable
-# via explicit missing: stubs on L6_PROBE_PATH (which won't be found by command -v).
-# Actually: in dry-run, we still gate via command -v so stub absences work correctly.
-# The test creates a stub dir where missing tools have no stub binary — so command -v
-# returns non-zero for absent tools even in dry-run. No special dry-run bypass needed.
+# In dry-run mode, we gate via command -v so stub absences on L6_PROBE_PATH work.
 
-# ─── closing order probes ─────────────────────────────────────────────────────
+# closing order probes
 #
 # Order (from checklist "Closing order" section):
-#   1. 014 — containment probe
-#   2. 015 — egress probe
-#   3. 016 — runsc runtime probe
-#   4. 021 — sandbox-runtime live harness
-#   5. 030 — ledger update (observe 014/015/016/021 green)
-#   6. 022 — Claude CLI executor
-#   7. 028 — default run wiring
-#   8. 033 — gate-in-box probe
-#   9. 034 — branch & PR publication
-#   10. 032 — phase 0 end-to-end capstone
+#   1. 014 - containment probe
+#   2. 015 - egress probe
+#   3. 016 - runsc runtime probe
+#   4. 021 - sandbox live harness (bwrap; srt retired)
+#   5. 030 - ledger update (observe 014/015/016/021 green)
+#   6. 022 - Claude CLI executor
+#   7. 028 - default run wiring
+#   8. 033 - gate-in-box probe
+#   9. 034 - branch & PR publication
+#  10. 032 - phase 0 end-to-end capstone
 
 printf '\n=== L6 probe run (%s) ===\n\n' "$([ "$DRY_RUN" -eq 1 ] && echo "dry-run" || echo "live")"
 
-# ── Probe 014: Podman containment profile ────────────────────────────────────
+# Probe 014: Podman containment profile
 
 SKIP_014=""
 if [ "$HAS_PODMAN" -eq 0 ] || [ "$HAS_PODMAN_ROOTLESS" -eq 0 ]; then
@@ -411,7 +410,7 @@ fi
 
 record_evidence "014" "$CMD_014" "$OUTPUT_014" "$STATUS_014" "$SKIP_014"
 
-# ── Probe 015: Default-deny egress allowlist ──────────────────────────────────
+# Probe 015: Default-deny egress allowlist
 
 SKIP_015=""
 if [ "$HAS_PODMAN" -eq 0 ] || [ "$HAS_PODMAN_ROOTLESS" -eq 0 ]; then
@@ -431,7 +430,7 @@ fi
 
 record_evidence "015" "$CMD_015" "$OUTPUT_015" "$STATUS_015" "$SKIP_015"
 
-# ── Probe 016: Tiered OCI runtime seam (runsc) ────────────────────────────────
+# Probe 016: Tiered OCI runtime seam (runsc)
 
 SKIP_016=""
 if [ "$HAS_PODMAN" -eq 0 ] || [ "$HAS_PODMAN_ROOTLESS" -eq 0 ]; then
@@ -453,16 +452,15 @@ fi
 
 record_evidence "016" "$CMD_016" "$OUTPUT_016" "$STATUS_016" "$SKIP_016"
 
-# ── Probe 021: sandbox-runtime live harness ───────────────────────────────────
+# Probe 021: sandbox live harness (bwrap; srt retired)
 
 SKIP_021=""
-if [ "$HAS_SRT" -eq 0 ]; then
-    SKIP_021="prereq srt absent"
+if [ "$HAS_BWRAP" -eq 0 ]; then
+    SKIP_021="prereq bwrap absent"
 fi
 
-CMD_021='env AGENT_BUILDER_LIVE_SRT=1 AGENT_BUILDER_LIVE_SRT_ALLOW_HOST=<allow> AGENT_BUILDER_LIVE_SRT_DENY_HOST=<deny> go test -count=1 -v ./tests/sandbox -run TestSandboxRuntimeLiveHarness_TC002_TC003'
+CMD_021='go test -count=1 -v ./tests/sandbox -run TestSandboxRuntimeLiveHarness_TC002_TC003'
 run_probe "021" "$CMD_021" "$SKIP_021" \
-    env AGENT_BUILDER_LIVE_SRT=1 \
     go test -count=1 -v ./tests/sandbox -run TestSandboxRuntimeLiveHarness_TC002_TC003
 
 STATUS_021="$_LAST_STATUS"
@@ -474,7 +472,7 @@ fi
 
 record_evidence "021" "$CMD_021" "$OUTPUT_021" "$STATUS_021" "$SKIP_021"
 
-# ── Probe 030: Runtime isolation evidence (ledger update) ─────────────────────
+# Probe 030: Runtime isolation evidence (ledger update)
 #
 # Task 030 is a ledger update, not a binary probe. It closes when 014/015/016/021
 # are all observed green. If any of those are SKIP, 030 is also SKIP.
@@ -486,7 +484,7 @@ if [ "$PROBE_014_RAN" -eq 0 ] || [ "$PROBE_015_RAN" -eq 0 ] || \
    [ "$PROBE_016_RAN" -eq 0 ] || [ "$PROBE_021_RAN" -eq 0 ]; then
     SKIP_030="one or more of 014/015/016/021 did not complete (014=$STATUS_014 015=$STATUS_015 016=$STATUS_016 021=$STATUS_021)"
 else
-    LEDGER_DETAIL="014=${STATUS_014} 015=${STATUS_015} 016=${STATUS_016} 021=${STATUS_021} — all green"
+    LEDGER_DETAIL="014=${STATUS_014} 015=${STATUS_015} 016=${STATUS_016} 021=${STATUS_021} - all green"
 fi
 
 CMD_030='[ledger update] observe 014/015/016/021 outputs green and record in coverage-tracker.md'
@@ -494,7 +492,7 @@ CMD_030='[ledger update] observe 014/015/016/021 outputs green and record in cov
 if [ -n "$SKIP_030" ]; then
     _LAST_STATUS="SKIP"
     _LAST_OUTPUT_LINE="[skipped: ${SKIP_030}]"
-    status_line "030" "SKIP" "$CMD_030" "SKIP — ${SKIP_030}"
+    status_line "030" "SKIP" "$CMD_030" "SKIP - ${SKIP_030}"
 elif [ "$DRY_RUN" -eq 1 ]; then
     _LAST_STATUS="DRY-RUN"
     _LAST_OUTPUT_LINE="[dry-run: not executed]"
@@ -511,21 +509,21 @@ OUTPUT_030="$_LAST_OUTPUT_LINE"
 
 record_evidence "030" "$CMD_030" "$OUTPUT_030" "$STATUS_030" "$SKIP_030"
 
-# ── Probe 022: Claude CLI executor ────────────────────────────────────────────
+# Probe 022: Claude CLI executor
 
 SKIP_022=""
 if [ "$HAS_CLAUDE" -eq 0 ]; then
     SKIP_022="prereq claude CLI absent (or not authenticated)"
 fi
-if [ "$HAS_ANTHROPIC_API_KEY" -eq 0 ] && [ -z "$SKIP_022" ]; then
-    SKIP_022="ANTHROPIC_API_KEY unset"
+if [ "$HAS_CLAUDE_AUTH" -eq 0 ] && [ -z "$SKIP_022" ]; then
+    SKIP_022="ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN unset"
 fi
 
 # Seed fixture for 022/028 probes (reused by both). Only seed when:
 #   - PATH is not restricted to stubs (L6_PROBE_PATH unset), and
 #   - this is NOT a --dry-run.
 # Seeding now CLONES the l6 remote (real network + a `return 1` on failure), so it
-# must not run during a dry-run or a unit-test trace — those would otherwise hang or
+# must not run during a dry-run or a unit-test trace - those would otherwise hang or
 # abort on the clone. In dry-run/stub mode the probe argv is never executed, so the
 # empty placeholders below are fine.
 FIXTURE_TASK_ROOT=""
@@ -555,21 +553,17 @@ OUTPUT_022="$_LAST_OUTPUT_LINE"
 
 record_evidence "022" "$CMD_022" "$OUTPUT_022" "$STATUS_022" "$SKIP_022"
 
-# ── Probe 028: Default run wiring ─────────────────────────────────────────────
+# Probe 028: Default run wiring
 #
-# Bug 3 fix: AGENT_BUILDER_SANDBOX_RUNTIME=srt was removed by ADR 021; passing
-# it causes ConfigFromEnv to error with the migration message. Drop it entirely.
-# Probe 028 is gated only on claude presence + ANTHROPIC_API_KEY (not srt — srt
-# was only needed for the now-removed env var, not for 028's actual workload).
-#
-# Reuses the fixture seeded by probe 022.
+# Probe 028 is gated on claude presence + either ANTHROPIC_API_KEY or
+# CLAUDE_CODE_OAUTH_TOKEN (ADR 033). Reuses the fixture seeded by probe 022.
 
 SKIP_028=""
 if [ "$HAS_CLAUDE" -eq 0 ]; then
     SKIP_028="prereq claude CLI absent (or not authenticated)"
 fi
-if [ "$HAS_ANTHROPIC_API_KEY" -eq 0 ] && [ -z "$SKIP_028" ]; then
-    SKIP_028="ANTHROPIC_API_KEY unset"
+if [ "$HAS_CLAUDE_AUTH" -eq 0 ] && [ -z "$SKIP_028" ]; then
+    SKIP_028="ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN unset"
 fi
 
 # Only create a real temp record file in live mode. Under L6_PROBE_PATH (test

@@ -1,6 +1,6 @@
 # Test spec — Task 099: Orchestrator CLI wiring
 
-**Linked task:** `docs/tasks/backlog/099-orchestrator-cli-wiring.md`
+**Linked task:** [`docs/tasks/completed/099-orchestrator-cli-wiring.md`](../completed/099-orchestrator-cli-wiring.md)
 **Written:** 2026-06-28
 **Status:** ready
 **Governing ADRs:** ADR 042 (two-tier model, self-repo bright line), ADR 046 (Handle/Resume,

@@ -1,6 +1,6 @@
 # Test spec — Task 112: Async control-loop core + actor-per-goal + status registry
 
-**Linked task:** `docs/tasks/backlog/112-async-control-loop-core.md`
+**Linked task:** [`docs/tasks/completed/112-async-control-loop-core.md`](../completed/112-async-control-loop-core.md)
 **Written:** 2026-06-28
 **Status:** ready
 **Governing ADRs:** ADR 054 §1/§3 (async control plane: non-blocking control loop,

@@ -1,6 +1,6 @@
 # Test spec — Task 094: Local-model evaluation
 
-**Linked task:** `docs/tasks/backlog/094-local-model-evaluation.md`
+**Linked task:** [`docs/tasks/completed/094-local-model-evaluation.md`](../completed/094-local-model-evaluation.md)
 **Written:** 2026-06-27
 **Status:** ready
 

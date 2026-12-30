@@ -1,6 +1,6 @@
 # Test spec — Task 140: orchestrate answer wiring (analyzer + answerer)
 
-**Task:** `docs/tasks/backlog/140-orchestrate-answer-wiring.md`
+**Linked task:** [`docs/tasks/completed/140-orchestrate-answer-wiring.md`](../completed/140-orchestrate-answer-wiring.md)
 **Relates to:** ADR 060, tasks 138/139, ADR 059 (Completer).
 
 ## Context

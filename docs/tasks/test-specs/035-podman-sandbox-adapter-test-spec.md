@@ -1,6 +1,6 @@
 # Test Spec 035: Podman sandbox.Runner adapter
 
-**Linked task:** [`docs/tasks/backlog/035-podman-sandbox-adapter.md`](../backlog/035-podman-sandbox-adapter.md)
+**Linked task:** [`docs/tasks/completed/035-podman-sandbox-adapter.md`](../completed/035-podman-sandbox-adapter.md)
 **Written:** 2026-06-16
 **Status:** ready
 

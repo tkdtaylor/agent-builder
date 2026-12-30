@@ -1,6 +1,6 @@
 # Test spec — Task 139: orchestrate answer route (single-turn)
 
-**Task:** `docs/tasks/backlog/139-orchestrate-answer-route.md`
+**Linked task:** [`docs/tasks/completed/139-orchestrate-answer-route.md`](../completed/139-orchestrate-answer-route.md)
 **Relates to:** ADR 060, task 138 (GoalAnalyzer), ADR 059 (Completer/Answerer).
 
 ## Context

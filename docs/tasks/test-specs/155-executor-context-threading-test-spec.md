@@ -1,6 +1,6 @@
 # Test Spec 155: thread `context.Context` through `supervisor.Executor` and `supervisor.InBoxLoop`
 
-**Linked task:** [`docs/tasks/backlog/155-executor-context-threading.md`](../backlog/155-executor-context-threading.md)
+**Linked task:** [`docs/tasks/completed/155-executor-context-threading.md`](../completed/155-executor-context-threading.md)
 **Written:** 2026-07-02
 **Status:** ready for implementation
 
