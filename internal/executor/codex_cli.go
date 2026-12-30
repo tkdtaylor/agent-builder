@@ -124,12 +124,7 @@ func (c *CodexCLI) run(ctx context.Context, task supervisor.Task) (supervisor.Re
 		}
 		sandboxArgs = append(sandboxArgs, "--approval-policy", "never-require", prompt)
 
-		var envPairs [][2]string
-		if hasActiveVaultProxy(c.runner) {
-			envPairs = append(envPairs, [2]string{CodexAPIKeyEnv, VaultProxyAuthPlaceholder})
-		} else {
-			envPairs = append(envPairs, [2]string{CodexAPIKeyEnv, apiKey})
-		}
+		envPairs := [][2]string{{CodexAPIKeyEnv, apiKey}}
 		if modelID != "" {
 			envPairs = append(envPairs, [2]string{"CODEX_MODEL", modelID})
 		}

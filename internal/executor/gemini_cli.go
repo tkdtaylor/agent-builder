@@ -118,11 +118,7 @@ func (g *GeminiCLI) run(ctx context.Context, task supervisor.Task) (supervisor.R
 	if g.runner != nil {
 		var envPairs [][2]string
 		if g.entry.SecretRef != "" {
-			if hasActiveVaultProxy(g.runner) {
-				envPairs = append(envPairs, [2]string{GeminiAPIKeyEnv, VaultProxyAuthPlaceholder})
-			} else {
-				envPairs = append(envPairs, [2]string{GeminiAPIKeyEnv, apiKey})
-			}
+			envPairs = append(envPairs, [2]string{GeminiAPIKeyEnv, apiKey})
 		}
 		if modelID != "" {
 			envPairs = append(envPairs, [2]string{"GEMINI_MODEL", modelID})

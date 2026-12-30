@@ -307,8 +307,6 @@ func (e *ClaudeCLI) sandboxEnvPairs(tempHome string) [][2]string {
 			[2]string{ClaudeCLIBaseURLEnv, e.baseURL},
 			[2]string{ClaudeCLIAuthTokenEnv, LocalProxyAuthPlaceholder},
 		)
-	} else if hasActiveVaultProxy(e.runner) {
-		pairs = append(pairs, [2]string{ClaudeCLIAuthEnv, VaultProxyAuthPlaceholder})
 	} else if strings.TrimSpace(e.oauthToken) != "" {
 		pairs = append(pairs, [2]string{ClaudeCLIOAuthEnv, e.oauthToken})
 	} else if strings.TrimSpace(e.authToken) != "" {

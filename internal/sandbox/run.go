@@ -32,8 +32,7 @@ type ContextRunner interface {
 
 // WiringProvider is an optional extension implemented by runners bound to a
 // resolved RunWiring (such as runtime.Run's late-bound sandbox runner) so
-// callers can check whether Vault credential brokering is active without
-// exposing plaintext tokens in command payloads.
+// callers and tests can inspect the active Vault credential-brokering wiring.
 type WiringProvider interface {
 	ActiveWiring() RunWiring
 }

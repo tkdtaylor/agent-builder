@@ -11,31 +11,11 @@ import (
 	"github.com/tkdtaylor/agent-builder/internal/sandbox"
 )
 
-const (
-	// VaultProxyAuthPlaceholder is injected into sandboxed CLI commands when
-	// Vault credential brokering is active on the runner so plaintext secrets
-	// never appear in RunRequest command payloads.
-	VaultProxyAuthPlaceholder = "vault-proxy-managed"
-)
-
 // ErrSandboxRunnerRequired is returned when an autonomous CLI executor with
 // dangerous permission-bypass capabilities (AntigravityCLI, CodexCLI) is
 // invoked directly on the host without a configured sandbox.Runner or an
 // explicit unsandboxed test seam.
 var ErrSandboxRunnerRequired = errors.New("executor: sandbox runner required for autonomous CLI execution")
-
-// hasActiveVaultProxy reports whether runner carries an active Vault socket for
-// proxy-mode credential injection.
-func hasActiveVaultProxy(runner sandbox.Runner) bool {
-	if runner == nil {
-		return false
-	}
-	wp, ok := runner.(sandbox.WiringProvider)
-	if !ok {
-		return false
-	}
-	return strings.TrimSpace(wp.ActiveWiring().VaultSocket) != ""
-}
 
 // scrubHostSecretsFromEnv removes ambient host secrets (Telegram tokens, GitHub
 // and Git tokens, Vault master keys, signing keys, and unrelated provider API

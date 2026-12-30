@@ -360,8 +360,11 @@ func TestTC187_01_RuntimeExecutesCLIExecutorsInsideSandboxRunner(t *testing.T) {
 		if claudeReq == nil {
 			t.Fatalf("TC-187-01: exec-sandbox did not receive `claude -p ...` RunRequest; logged %d requests", len(reqs))
 		}
-		if strings.Contains(claudeReq.Run.Payload, "sk-real-secret-187") {
-			t.Fatalf("TC-187-01: plaintext ANTHROPIC_API_KEY leaked into sandbox payload while Vault was active: %q", claudeReq.Run.Payload)
+		if strings.Contains(claudeReq.Run.Payload, "ghp-git-secret-187") || strings.Contains(claudeReq.Run.Payload, strings.Repeat("cd", 32)) {
+			t.Fatalf("TC-187-01: Vault-brokered publication token or VAULT_MASTER_KEY leaked into claude sandbox payload: %q", claudeReq.Run.Payload)
+		}
+		if !strings.Contains(claudeReq.Run.Payload, "ANTHROPIC_API_KEY=sk-real-secret-187") || strings.Contains(claudeReq.Run.Payload, "vault-proxy-managed") {
+			t.Fatalf("TC-187-01: claude sandbox payload missing working provider credential ANTHROPIC_API_KEY: %q", claudeReq.Run.Payload)
 		}
 		if claudeReq.Run.Tier != "gvisor" {
 			t.Fatalf("TC-187-01: claude RunRequest tier = %q, want gvisor", claudeReq.Run.Tier)
@@ -433,6 +436,9 @@ func TestTC187_01_RuntimeExecutesCLIExecutorsInsideSandboxRunner(t *testing.T) {
 		}
 		if agyReq == nil {
 			t.Fatalf("TC-187-01: exec-sandbox did not receive `agy --print ...` RunRequest; logged %d requests", len(reqs))
+		}
+		if strings.Contains(agyReq.Run.Payload, "ghp-git-secret-187") || strings.Contains(agyReq.Run.Payload, strings.Repeat("cd", 32)) || strings.Contains(agyReq.Run.Payload, "sk-real-secret-187") {
+			t.Fatalf("TC-187-01: publication token, VAULT_MASTER_KEY, or unrelated provider secret leaked into agy sandbox payload: %q", agyReq.Run.Payload)
 		}
 		if !strings.Contains(agyReq.Run.Payload, "--dangerously-skip-permissions") {
 			t.Fatalf("TC-187-01: sandboxed agy RunRequest missing --dangerously-skip-permissions: %q", agyReq.Run.Payload)
