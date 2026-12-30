@@ -5,8 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/tkdtaylor/agent-builder/internal/executor/ollamaclient"
 	"github.com/tkdtaylor/agent-builder/internal/supervisor"
@@ -21,7 +25,7 @@ type Chatter interface {
 // ToolDispatcher is the seam the loop uses to execute tool calls.
 // Implemented by *ollamatoolset.ToolSet in production; stub in tests.
 type ToolDispatcher interface {
-	Dispatch(toolName string, argsJSON string) (string, error)
+	Dispatch(ctx context.Context, toolName string, argsJSON string) (string, error)
 	ToolSchemas() []ollamaclient.Tool
 	ExtractBranch() (string, bool) // reads the reserved branch file
 }
@@ -106,11 +110,14 @@ func newOllamaNativeWithChatter(cfg OllamaNativeConfig, chatter Chatter, toolset
 }
 
 // Run implements supervisor.Executor. It drives the in-process agentic loop:
-// initial prompt → Chat → tool_calls? → dispatch to tool set → append result →
-// repeat until no tool_calls OR hard iteration cap → extract branch → Result{Branch, OK}
+// initial prompt -> Chat -> tool_calls? -> dispatch to tool set -> append result ->
+// repeat until no tool_calls OR hard iteration cap -> extract branch -> Result{Branch, OK}
 func (o *OllamaNative) Run(ctx context.Context, t supervisor.Task) (supervisor.Result, error) {
 	// ctx is the supervisor-threaded per-goal cancel context (task 155); a
 	// caller cancellation aborts the in-process agentic loop and each Chat call.
+	if ctx == nil {
+		ctx = context.Background()
+	}
 
 	// Initialize messages with the initial prompt
 	initialContent := fmt.Sprintf(
@@ -166,17 +173,16 @@ func (o *OllamaNative) Run(ctx context.Context, t supervisor.Task) (supervisor.R
 
 		// If there are no tool calls, the loop terminates
 		if len(resp.Message.ToolCalls) == 0 {
-			// Terminal response reached
+			// Terminal response reached: extract branch and remove the scratch
+			// .agent-branch marker file before committing so it never pollutes the
+			// produced git history (REQ-187-03).
 			branch, ok := o.toolDispatcher.ExtractBranch()
-			if !ok {
-				// If extraction fails, return a result with empty branch but OK=false
+			_ = os.Remove(filepath.Join(o.cfg.Worktree, ".agent-branch"))
+			branch = strings.TrimSpace(branch)
+			if !ok || branch == "" {
 				return supervisor.Result{OK: false}, nil
 			}
-			// Capture the model's worktree edits onto the produced branch. The agentic
-			// loop (not the model) owns this commit so the published branch deterministically
-			// contains the work — finish_branch only records the name. Without this the
-			// branch is an empty label and the gate would verify uncommitted files.
-			if err := o.commitWorktree(branch, t.ID); err != nil {
+			if err := o.commitWorktree(ctx, branch, t.ID); err != nil {
 				return supervisor.Result{OK: false}, err
 			}
 			return supervisor.Result{Branch: branch, OK: true}, nil
@@ -184,22 +190,23 @@ func (o *OllamaNative) Run(ctx context.Context, t supervisor.Task) (supervisor.R
 
 		// Dispatch each tool call
 		for _, tc := range resp.Message.ToolCalls {
+			if err := ctx.Err(); err != nil {
+				return supervisor.Result{}, err
+			}
 			toolName := tc.Function.Name
-			// Arguments is json.RawMessage (Ollama returns an object); forward the
-			// raw object JSON as a string for the dispatcher to unmarshal.
 			argsJSON := string(tc.Function.Arguments)
 
-			// Call the tool dispatcher
-			result, err := o.toolDispatcher.Dispatch(toolName, argsJSON)
+			result, err := o.toolDispatcher.Dispatch(ctx, toolName, argsJSON)
 			if err != nil {
-				// Append error as a tool response
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return supervisor.Result{}, ctxErr
+				}
 				messages = append(messages, ollamaclient.Message{
 					Role:    "tool",
 					Name:    toolName,
 					Content: fmt.Sprintf("error: %v", err),
 				})
 			} else {
-				// Append the tool result
 				messages = append(messages, ollamaclient.Message{
 					Role:    "tool",
 					Name:    toolName,
@@ -209,17 +216,19 @@ func (o *OllamaNative) Run(ctx context.Context, t supervisor.Task) (supervisor.R
 		}
 	}
 
-	// Hard cap reached, return escalation signal
+	// Hard cap reached, clean up any scratch .agent-branch file and return escalation signal.
+	_ = os.Remove(filepath.Join(o.cfg.Worktree, ".agent-branch"))
 	return supervisor.Result{OK: false}, nil
 }
 
 // commitWorktree creates (or resets) the produced branch at the current worktree
 // state and commits all changes onto it, so the branch handed to the publisher
-// actually contains the model's edits. The loop owns this step because the model's
-// finish_branch tool only records a branch name. Identity is set per-command so the
+// actually contains the model's edits. The scratch .agent-branch file is removed
+// before staging so it is never committed. Identity is set per-command so the
 // commit succeeds even on a repo without a configured user.
-func (o *OllamaNative) commitWorktree(branch, taskID string) error {
+func (o *OllamaNative) commitWorktree(ctx context.Context, branch, taskID string) error {
 	worktree := o.cfg.Worktree
+	_ = os.Remove(filepath.Join(worktree, ".agent-branch"))
 	steps := [][]string{
 		{"checkout", "-B", branch},
 		{"add", "-A"},
@@ -229,14 +238,45 @@ func (o *OllamaNative) commitWorktree(branch, taskID string) error {
 			"commit", "-m", fmt.Sprintf("agent-builder: complete task %s", taskID),
 		},
 	}
+	env := scrubbedGitEnv()
 	for _, args := range steps {
-		cmd := exec.Command("git", args...)
+		cmd := exec.CommandContext(ctx, "git", args...)
 		cmd.Dir = worktree
-		if out, err := cmd.CombinedOutput(); err != nil {
+		cmd.Env = env
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error {
+			if cmd.Process == nil {
+				return nil
+			}
+			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		cmd.WaitDelay = 200 * time.Millisecond
+		out, err := cmd.CombinedOutput()
+		if ctx.Err() != nil && cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		if err != nil {
 			return fmt.Errorf("commit worktree (git %s): %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 		}
 	}
 	return nil
+}
+
+// scrubbedGitEnv builds a minimal environment for host-side git commit helpers so
+// ambient host secrets never enter git hooks or helpers.
+func scrubbedGitEnv() []string {
+	env := []string{
+		"PATH=" + os.Getenv("PATH"),
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+	}
+	if home := os.Getenv("HOME"); home != "" {
+		env = append(env, "HOME="+home)
+	}
+	if tmp := os.Getenv("TMPDIR"); tmp != "" {
+		env = append(env, "TMPDIR="+tmp)
+	}
+	return env
 }
 
 // Compile-time assertion that OllamaNative implements supervisor.Executor

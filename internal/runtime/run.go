@@ -2,6 +2,7 @@
 package runtime
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tkdtaylor/agent-builder/internal/audit"
@@ -33,24 +35,25 @@ import (
 )
 
 const (
-	EnvTaskRoot        = "AGENT_BUILDER_TASK_ROOT"
-	EnvWorktree        = "AGENT_BUILDER_WORKTREE"
-	EnvClaudeCLI       = "AGENT_BUILDER_CLAUDE_CLI"
-	EnvExecBoxLauncher = "AGENT_BUILDER_EXEC_BOX_LAUNCHER"
-	EnvExecSandboxBin  = "AGENT_BUILDER_EXEC_SANDBOX_BIN"
-	EnvRunRecord       = "AGENT_BUILDER_RUN_RECORD"
-	EnvAuditRecord     = "AGENT_BUILDER_AUDIT_RECORD"
-	EnvAuditBin        = "AGENT_BUILDER_AUDIT_BIN"
-	EnvRunTimeout      = "AGENT_BUILDER_RUN_TIMEOUT"
-	EnvMaxAttempts     = "AGENT_BUILDER_MAX_ATTEMPTS"
-	EnvPublishRemote   = "AGENT_BUILDER_PUBLISH_REMOTE"
-	EnvGitCLI          = "AGENT_BUILDER_GIT_CLI"
-	EnvGitHubCLI       = "AGENT_BUILDER_GH_CLI"
-	EnvGitToken        = "AGENT_BUILDER_GIT_TOKEN"
-	EnvGitHubToken     = "AGENT_BUILDER_GITHUB_TOKEN"
-	EnvRecipeName      = "AGENT_BUILDER_RECIPE"
-	EnvGoalSpec        = "AGENT_BUILDER_GOAL_SPEC"
-	EnvOutputFile      = "AGENT_BUILDER_OUTPUT_FILE"
+	EnvTaskRoot            = "AGENT_BUILDER_TASK_ROOT"
+	EnvWorktree            = "AGENT_BUILDER_WORKTREE"
+	EnvClaudeCLI           = "AGENT_BUILDER_CLAUDE_CLI"
+	EnvExecBoxLauncher     = "AGENT_BUILDER_EXEC_BOX_LAUNCHER"
+	EnvExecSandboxBin      = "AGENT_BUILDER_EXEC_SANDBOX_BIN"
+	EnvEgressAllowlistFile = "EXEC_BOX_EGRESS_ALLOWLIST"
+	EnvRunRecord           = "AGENT_BUILDER_RUN_RECORD"
+	EnvAuditRecord         = "AGENT_BUILDER_AUDIT_RECORD"
+	EnvAuditBin            = "AGENT_BUILDER_AUDIT_BIN"
+	EnvRunTimeout          = "AGENT_BUILDER_RUN_TIMEOUT"
+	EnvMaxAttempts         = "AGENT_BUILDER_MAX_ATTEMPTS"
+	EnvPublishRemote       = "AGENT_BUILDER_PUBLISH_REMOTE"
+	EnvGitCLI              = "AGENT_BUILDER_GIT_CLI"
+	EnvGitHubCLI           = "AGENT_BUILDER_GH_CLI"
+	EnvGitToken            = "AGENT_BUILDER_GIT_TOKEN"
+	EnvGitHubToken         = "AGENT_BUILDER_GITHUB_TOKEN"
+	EnvRecipeName          = "AGENT_BUILDER_RECIPE"
+	EnvGoalSpec            = "AGENT_BUILDER_GOAL_SPEC"
+	EnvOutputFile          = "AGENT_BUILDER_OUTPUT_FILE"
 
 	// Vault wiring (ADR 036, task 066). Vault is opt-in: when EnvVaultBin is
 	// unset, vault wiring is skipped and the old env-forwarding behavior holds.
@@ -167,6 +170,17 @@ type Config struct {
 	// directly instead of constructing a separate BlockSink from AuditRecordPath,
 	// so concurrent workers serialize onto the single shared fleet audit chain.
 	AuditSink audit.Sink
+
+	// EgressAllowlist configures explicit host:port entries permitted for
+	// sandboxed command execution and policy evaluation (task 187). When nil,
+	// Run loads entries from EXEC_BOX_EGRESS_ALLOWLIST or an egress.allowlist
+	// file co-located with ExecBoxLauncher when present.
+	EgressAllowlist []string
+
+	// sandboxRunner is populated internally by Run with a late-bound sandbox.Runner
+	// so executors built during initial selection and router escalation dispatch
+	// every command through the active containment runner, tier, limits, and wiring.
+	sandboxRunner sandbox.Runner
 }
 
 // seamConfigAdapter wraps Config to implement recipe.SeamConfig (ADR 044, task 077).
@@ -335,6 +349,14 @@ func configFromEnvWithSource(getenv func(string) string, src secrets.SecretSourc
 		return Config{}, fmt.Errorf("run config: invalid %s %q: %w", EnvMaxAttempts, attemptsRaw, err)
 	}
 	config.MaxAttempts = attempts
+
+	if allowlistFile := cleanPath(getenv(EnvEgressAllowlistFile)); allowlistFile != "" {
+		entries, err := parseEgressAllowlistFile(allowlistFile)
+		if err != nil {
+			return Config{}, fmt.Errorf("run config: invalid %s %q: %w", EnvEgressAllowlistFile, allowlistFile, err)
+		}
+		config.EgressAllowlist = entries
+	}
 
 	return config, nil
 }
@@ -703,24 +725,26 @@ var buildExecutorForEntry = func(entry registry.RegistryEntry, config Config) (s
 			Worktree:   config.Worktree,
 			AuthToken:  config.ClaudeToken,
 			OAuthToken: config.ClaudeOAuthToken,
+			Runner:     config.sandboxRunner,
 		}), nil
 	}
 
 	src := secrets.NewEnvSecretSource()
 	switch entry.Harness {
 	case registry.HarnessClaudeCLI:
-		return executor.NewClaudeCLIFromEntry(entry, src, config.Worktree), nil
+		return executor.NewClaudeCLIFromEntry(entry, src, config.Worktree).WithSandboxRunner(config.sandboxRunner), nil
 	case registry.HarnessCodexCLI:
-		return executor.NewCodexCLI(entry, src, config.Worktree), nil
+		return executor.NewCodexCLI(entry, src, config.Worktree).WithSandboxRunner(config.sandboxRunner), nil
 	case registry.HarnessGeminiCLI:
-		return executor.NewGeminiCLI(entry, src, config.Worktree), nil
+		return executor.NewGeminiCLI(entry, src, config.Worktree).WithSandboxRunner(config.sandboxRunner), nil
 	case registry.HarnessAntigravityCLI:
-		return executor.NewAntigravityCLI(entry, src, config.Worktree), nil
+		return executor.NewAntigravityCLI(entry, src, config.Worktree).WithSandboxRunner(config.sandboxRunner), nil
 	case registry.HarnessOllamaNative:
 		toolset, err := ollamatoolset.NewToolSet(config.Worktree)
 		if err != nil {
 			return nil, fmt.Errorf("run: create ollama toolset: %w", err)
 		}
+		toolset.SetSandboxRunner(config.sandboxRunner)
 		ollama, err := executor.NewOllamaNative(executor.OllamaNativeConfig{
 			Endpoint:      entry.Endpoint,
 			Model:         entry.ModelID,
@@ -736,29 +760,168 @@ var buildExecutorForEntry = func(entry registry.RegistryEntry, config Config) (s
 	}
 }
 
+// sandboxConfigurable is implemented by gates and executors that accept a
+// sandbox.Runner for per-command containment (task 187).
+type sandboxConfigurable interface {
+	SetSandboxRunner(runner sandbox.Runner)
+}
+
+// boundSandboxRunner adapts a late-resolved sandbox.Runner + Limits + Tier +
+// RunWiring so executors and gates constructed before vault/policy startup
+// dispatch every command through the active containment configuration once
+// Supervisor.Run begins (task 187).
+type boundSandboxRunner struct {
+	mu     sync.RWMutex
+	runner sandbox.Runner
+	limits sandbox.Limits
+	tier   string
+	wiring sandbox.RunWiring
+}
+
+var (
+	_ sandbox.ContextRunner  = (*boundSandboxRunner)(nil)
+	_ sandbox.WiringProvider = (*boundSandboxRunner)(nil)
+)
+
+func (b *boundSandboxRunner) bind(runner sandbox.Runner, limits sandbox.Limits, tier string, wiring sandbox.RunWiring) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.runner = runner
+	b.limits = sandbox.Limits{
+		WallClockTimeout: limits.WallClockTimeout,
+		MemoryBytes:      limits.MemoryBytes,
+		CPUCount:         limits.CPUCount,
+		PidsLimit:        limits.PidsLimit,
+		EgressAllowlist:  append([]string(nil), limits.EgressAllowlist...),
+	}
+	b.tier = tier
+	b.wiring = sandbox.RunWiring{
+		VaultSocket:   wiring.VaultSocket,
+		SecretRefs:    append([]string(nil), wiring.SecretRefs...),
+		InjectionMode: wiring.InjectionMode,
+	}
+}
+
+func (b *boundSandboxRunner) ActiveWiring() sandbox.RunWiring {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return sandbox.RunWiring{
+		VaultSocket:   b.wiring.VaultSocket,
+		SecretRefs:    append([]string(nil), b.wiring.SecretRefs...),
+		InjectionMode: b.wiring.InjectionMode,
+	}
+}
+
+func (b *boundSandboxRunner) prepare(req sandbox.Request) (sandbox.Runner, sandbox.Request, error) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if b.runner == nil {
+		return nil, sandbox.Request{}, fmt.Errorf("run: sandbox runner invoked before containment binding")
+	}
+	merged := req
+	if merged.Limits.WallClockTimeout == 0 && len(merged.Limits.EgressAllowlist) == 0 &&
+		merged.Limits.MemoryBytes == 0 && merged.Limits.CPUCount == 0 && merged.Limits.PidsLimit == 0 {
+		merged.Limits = sandbox.Limits{
+			WallClockTimeout: b.limits.WallClockTimeout,
+			MemoryBytes:      b.limits.MemoryBytes,
+			CPUCount:         b.limits.CPUCount,
+			PidsLimit:        b.limits.PidsLimit,
+			EgressAllowlist:  append([]string(nil), b.limits.EgressAllowlist...),
+		}
+	}
+	if merged.Tier == "" {
+		merged.Tier = b.tier
+	}
+	if merged.Wiring.VaultSocket == "" && len(merged.Wiring.SecretRefs) == 0 && merged.Wiring.InjectionMode == "" {
+		merged.Wiring = sandbox.RunWiring{
+			VaultSocket:   b.wiring.VaultSocket,
+			SecretRefs:    append([]string(nil), b.wiring.SecretRefs...),
+			InjectionMode: b.wiring.InjectionMode,
+		}
+	}
+	return b.runner, merged, nil
+}
+
+func (b *boundSandboxRunner) Run(req sandbox.Request) (sandbox.Result, int, error) {
+	return b.RunContext(context.Background(), req)
+}
+
+func (b *boundSandboxRunner) RunContext(ctx context.Context, req sandbox.Request) (sandbox.Result, int, error) {
+	runner, merged, err := b.prepare(req)
+	if err != nil {
+		return sandbox.Result{}, 0, err
+	}
+	return sandbox.RunContext(ctx, runner, merged)
+}
+
+func parseEgressAllowlistFile(path string) ([]string, error) {
+	f, err := os.Open(path) //nolint:gosec // operator-supplied allowlist path
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+
+	seen := make(map[string]struct{})
+	var entries []string
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if idx := strings.IndexByte(line, '#'); idx >= 0 {
+			line = line[:idx]
+		}
+		entry := strings.TrimSpace(line)
+		if entry == "" {
+			continue
+		}
+		norm := strings.ToLower(entry)
+		if _, dup := seen[norm]; dup {
+			continue
+		}
+		seen[norm] = struct{}{}
+		entries = append(entries, entry)
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return entries, nil
+}
+
+func resolveRunEgressAllowlist(config Config) ([]string, error) {
+	if len(config.EgressAllowlist) > 0 {
+		return append([]string(nil), config.EgressAllowlist...), nil
+	}
+	if config.ExecBoxLauncher != "" {
+		candidate := filepath.Join(filepath.Dir(config.ExecBoxLauncher), "egress.allowlist")
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return parseEgressAllowlistFile(candidate)
+		}
+	}
+	return nil, nil
+}
+
 // verifyGateExists asserts that the GateFactory is non-nil and produces a real,
 // blocking gate. This runtime check complements the compile-time guarantee for
 // human-authored recipes and provides defense-in-depth for generated recipes
 // (ADR 042, task 078). It rejects any recipe that binds no real blocking gate.
 func verifyGateExists(gateFactory recipe.GateFactory) error {
 	if gateFactory == nil {
-		return fmt.Errorf("runtime: gate assembly error: recipe's GateFactory is nil — a Recipe must have a real, blocking gate")
+		return fmt.Errorf("runtime: gate assembly error: recipe's GateFactory is nil - a Recipe must have a real, blocking gate")
 	}
 
 	g := gateFactory()
 	if g == nil {
-		return fmt.Errorf("runtime: gate assembly error: GateFactory returned nil — gate must be a non-nil, blocking gate")
+		return fmt.Errorf("runtime: gate assembly error: GateFactory returned nil - gate must be a non-nil, blocking gate")
 	}
 
 	// Check if the gate implements the Blocker marker interface.
 	blocker, ok := g.(gate.Blocker)
 	if !ok {
-		return fmt.Errorf("runtime: gate assembly error: gate does not implement the Blocker marker interface — gate must be a real, blocking gate")
+		return fmt.Errorf("runtime: gate assembly error: gate does not implement the Blocker marker interface - gate must be a real, blocking gate")
 	}
 
 	// Verify the gate reports it is blocking (not a pass-through).
 	if !blocker.Blocks() {
-		return fmt.Errorf("runtime: gate assembly error: gate.Blocks() returned false — gate must be a real, blocking gate")
+		return fmt.Errorf("runtime: gate assembly error: gate.Blocks() returned false - gate must be a real, blocking gate")
 	}
 
 	return nil
@@ -849,7 +1012,13 @@ func Run(ctx context.Context, config Config, stdout io.Writer) error {
 		return nil
 	}
 
+	boundRunner := &boundSandboxRunner{}
+	config.sandboxRunner = boundRunner
+
 	verifier := r.GateFactory()
+	if configurable, ok := verifier.(sandboxConfigurable); ok {
+		configurable.SetSandboxRunner(boundRunner)
+	}
 
 	// Resolve the recipe's RoutingSpec to a concrete executor via the real
 	// registry+router (ADR 043, task 095) and construct the retry policy whose
@@ -876,10 +1045,14 @@ func Run(ctx context.Context, config Config, stdout io.Writer) error {
 		backendLabel = "podman"
 	}
 
+	egressAllowlist, err := resolveRunEgressAllowlist(config)
+	if err != nil {
+		return fmt.Errorf("run config: resolve egress allowlist: %w", err)
+	}
+
 	// Vault token brokering (ADR 036, task 066). Opt-in: when AGENT_BUILDER_VAULT_BIN
-	// is set, start a vault daemon, register the git/GitHub tokens, and pass the
-	// resolved handles + socket + injection_mode="proxy" through Request.Wiring.
-	// When unset, wiring stays the zero value and the old env-forwarding path holds.
+	// is set, start a vault daemon, register tokens, and pass the resolved handles
+	// + socket + injection_mode="proxy" through Request.Wiring.
 	var wiring sandbox.RunWiring
 	if config.VaultBin != "" {
 		daemon, src, err := startVault(config)
@@ -896,11 +1069,12 @@ func Run(ctx context.Context, config Config, stdout io.Writer) error {
 
 	limits := sandbox.Limits{
 		WallClockTimeout: config.RunTimeout,
+		EgressAllowlist:  egressAllowlist,
 	}
 
 	// Optional typed audit chain (task 041). When AGENT_BUILDER_AUDIT_RECORD is
 	// set, the audit-trail binary must resolve and the path must be writable
-	// BEFORE dispatch — auditing is never silently skipped when configured.
+	// BEFORE dispatch - auditing is never silently skipped when configured.
 	// Construction happens here (before the policy gate) so that an audit_emit
 	// obligation can emit a policy-decision event even when the gate denies (task 073).
 	var auditSink audit.Sink
@@ -916,41 +1090,35 @@ func Run(ctx context.Context, config Config, stdout io.Writer) error {
 
 	// Policy gate (ADR 038, task 072). Opt-in: when AGENT_BUILDER_POLICY_BIN is
 	// set, start a policy daemon and call decide BEFORE the box is created.
-	// The decide call sits AFTER vault handle resolution (so a
-	// vault_injection_floor obligation can raise the already-resolved
-	// InjectionMode) and BEFORE sandboxBox.Create (so a deny stops the box from
-	// ever starting and obligations apply to the wiring the box will use).
 	var tierOverride string
 	if config.PolicyBin != "" {
 		outcome, err := decideGate(config, task, limits.EgressAllowlist, &wiring)
 		if err != nil {
 			return err
 		}
-		// audit_emit obligation (task 073): emit a policy-decision event on the
-		// configured sink regardless of the routing outcome. Nil sink = no-op.
 		maybeEmitPolicyDecision(auditSink, task.ID, outcome)
 		if !outcome.allowed {
-			// Deny / require_approval: write needs-human status and return
-			// without dispatching. The box never starts.
 			if config.TaskRoot != "" {
 				statusWriter := tasksource.NewStatusWriter(config.TaskRoot, tasksource.DefaultTaskDirs...)
 				if _, werr := statusWriter.WriteStatus(task.ID, tasksource.WritableStatusNeedsHuman); werr != nil {
 					return fmt.Errorf("run: %s: write needs-human status for task %s: %w", outcome.reason, task.ID, werr)
 				}
 			}
-			// Approval-pause hook (ADR 065, task 170): on require_approval ONLY (never a
-			// genuine deny), fire the optional hook so a caller can persist a pending
-			// approval and pause further dispatch. The return contract is unchanged.
 			if outcome.policyDecision == requireApprovalDecision && config.OnRequireApproval != nil {
 				config.OnRequireApproval(task, outcome.reason)
 			}
-			_, _ = fmt.Fprintf(stdout, "run halted: task %s — %s\n", task.ID, outcome.reason)
+			// Preserve existing operator halt formatting in stdout.
+			_, _ = fmt.Fprintf(stdout, "run halted: task %s \u2014 %s\n", task.ID, outcome.reason)
 			return nil
 		}
-		// allow: a tier_select obligation may have set the tier; the
-		// vault_injection_floor obligation may have raised wiring.InjectionMode.
 		tierOverride = outcome.tier
 	}
+
+	// Finalize the late-bound sandbox runner before box creation and Supervisor.Run
+	// so every executor command (initial and escalated) and every command-backed
+	// verification gate step dispatches through runner with the resolved Limits,
+	// policy Tier, and Vault RunWiring (task 187).
+	boundRunner.bind(runner, limits, tierOverride, wiring)
 
 	box := sandboxBox{
 		runner:   runner,
@@ -997,10 +1165,6 @@ func Run(ctx context.Context, config Config, stdout io.Writer) error {
 		options = append(options, supervisor.WithSink(auditSink))
 	}
 
-	// Optional checkpoint signing (ADR 037, task 068). When
-	// AGENT_BUILDER_AUDIT_CHECKPOINT_KEY is set, a CheckpointSigner is
-	// constructed and wired into the supervisor. Fail-fast validation runs
-	// here (before dispatch), mirroring the newBlockSink pattern.
 	cs, err := newCheckpointSigner(config)
 	if err != nil {
 		return err
@@ -1011,15 +1175,6 @@ func Run(ctx context.Context, config Config, stdout io.Writer) error {
 
 	runErr := supervisor.New(options...).Run(ctx)
 
-	// Router quota state persistence (ADR 043, task 162). SaveState runs here,
-	// AFTER the dispatch's RecordDispatch/OnGateFailure calls have completed
-	// (they fire inside supervisor.Run, via the dispatchRecordingExecutor and the
-	// router-backed escalation hook across every retry attempt) — so the saved
-	// state reflects the full outcome of this dispatch. This fires REGARDLESS of
-	// whether the dispatch itself succeeded: RecordDispatch already recorded
-	// usage against the router's in-memory state even on a failed/escalated
-	// attempt, and that usage must persist exactly the same as on a success —
-	// never silently dropped because the task ultimately failed.
 	if config.RouterStatePath != "" && rtr != nil {
 		if saveErr := rtr.MergeAndSaveState(config.RouterStatePath); saveErr != nil {
 			if runErr != nil {
@@ -1037,13 +1192,7 @@ func Run(ctx context.Context, config Config, stdout io.Writer) error {
 }
 
 // startVault starts the vault daemon and constructs a VaultSecretSource holding
-// the resolved git/GitHub token handles (ADR 036, task 066). It fails loud if the
-// daemon cannot start (missing binary, no master key) or a token cannot be
-// registered. The caller is responsible for calling daemon.Stop() (deferred).
-//
-// The git/GitHub token plaintext is read from config (populated from the host
-// env) and handed to vault exactly once via Put; afterward only opaque handles
-// are retained. The provider token continues to flow via the executor env path.
+// the resolved provider and git/GitHub token handles (ADR 036, task 066).
 func startVault(config Config) (*vault.Daemon, *secrets.VaultSecretSource, error) {
 	socketPath := config.VaultSocket
 	cleanupDir := ""
@@ -1069,10 +1218,16 @@ func startVault(config Config) (*vault.Daemon, *secrets.VaultSecretSource, error
 		return nil, nil, fmt.Errorf("run: start vault daemon: %w", err)
 	}
 
+	authTok := config.ClaudeToken
+	oauthTok := config.ClaudeOAuthToken
+	if authTok == "" && oauthTok == "" {
+		authTok, oauthTok = secrets.NewEnvSecretSource().ProviderToken()
+	}
+
 	client := vault.NewClient(socketPath)
 	src, err := secrets.NewVaultSecretSource(client, secrets.VaultSourceConfig{
-		AuthToken:   config.ClaudeToken,
-		OAuthToken:  config.ClaudeOAuthToken,
+		AuthToken:   authTok,
+		OAuthToken:  oauthTok,
 		GitToken:    config.GitToken,
 		GitHubToken: config.GitHubToken,
 	})

@@ -90,7 +90,7 @@ type stubToolDispatcher struct {
 	dispatchFunc func(toolName, argsJSON string) (string, error)
 }
 
-func (s *stubToolDispatcher) Dispatch(toolName string, argsJSON string) (string, error) {
+func (s *stubToolDispatcher) Dispatch(_ context.Context, toolName string, argsJSON string) (string, error) {
 	if s.dispatchFunc != nil {
 		return s.dispatchFunc(toolName, argsJSON)
 	}

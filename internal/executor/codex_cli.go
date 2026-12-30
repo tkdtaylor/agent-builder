@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/tkdtaylor/agent-builder/internal/registry"
+	"github.com/tkdtaylor/agent-builder/internal/sandbox"
 	"github.com/tkdtaylor/agent-builder/internal/secrets"
 	"github.com/tkdtaylor/agent-builder/internal/supervisor"
 )
@@ -40,11 +41,17 @@ type commandCreator func(ctx context.Context, name string, args ...string) *exec
 // The auth token is resolved at dispatch time via secrets.SecretSource.NamedProviderToken
 // using the SecretRef from the RegistryEntry. The resolved token is injected as
 // OPENAI_API_KEY into the subprocess environment (never stored beyond the Run call).
+//
+// Unattended --approval-policy never-require is passed ONLY when executing inside
+// a configured sandbox.Runner; direct host execution fails closed with
+// ErrSandboxRunnerRequired unless an explicit unsandboxed test seam is enabled.
 type CodexCLI struct {
-	entry        registry.RegistryEntry
-	secretSource secrets.SecretSource
-	worktree     string
-	cmdFactory   commandCreator
+	entry            registry.RegistryEntry
+	secretSource     secrets.SecretSource
+	worktree         string
+	cmdFactory       commandCreator
+	runner           sandbox.Runner
+	allowUnsandboxed bool
 }
 
 // Compile-time assertion: CodexCLI satisfies supervisor.Executor.
@@ -52,14 +59,37 @@ var _ supervisor.Executor = (*CodexCLI)(nil)
 
 // NewCodexCLI constructs a CodexCLI adapter from a RegistryEntry and a SecretSource.
 // The worktree parameter is the path on disk where the Codex CLI will operate.
-// Auth is resolved at Run time via entry.SecretRef → secretSource.NamedProviderToken.
+// Auth is resolved at Run time via entry.SecretRef -> secretSource.NamedProviderToken.
 func NewCodexCLI(entry registry.RegistryEntry, secretSource secrets.SecretSource, worktree string) *CodexCLI {
 	return &CodexCLI{
 		entry:        entry,
 		secretSource: secretSource,
 		worktree:     strings.TrimSpace(worktree),
-		cmdFactory:   exec.CommandContext,
 	}
+}
+
+// SetSandboxRunner configures a sandbox.Runner so Codex executes inside an
+// isolated sandbox invocation rather than directly on the host (task 187).
+func (c *CodexCLI) SetSandboxRunner(runner sandbox.Runner) {
+	if c != nil {
+		c.runner = runner
+	}
+}
+
+// WithSandboxRunner attaches runner to c and returns c for fluent wiring.
+func (c *CodexCLI) WithSandboxRunner(runner sandbox.Runner) *CodexCLI {
+	c.SetSandboxRunner(runner)
+	return c
+}
+
+// AllowUnsandboxed opts into the unsandboxed host test seam. When used without a
+// sandbox.Runner, --approval-policy never-require is omitted and ambient host
+// secrets are scrubbed from the subprocess environment.
+func (c *CodexCLI) AllowUnsandboxed() *CodexCLI {
+	if c != nil {
+		c.allowUnsandboxed = true
+	}
+	return c
 }
 
 // Run invokes the Codex CLI subprocess and returns the branch it produces.
@@ -70,51 +100,94 @@ func (c *CodexCLI) Run(ctx context.Context, task supervisor.Task) (supervisor.Re
 
 // run is the internal implementation that accepts an explicit context.
 func (c *CodexCLI) run(ctx context.Context, task supervisor.Task) (supervisor.Result, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if strings.TrimSpace(c.worktree) == "" {
 		return supervisor.Result{}, ErrCodexBlankWorktree
 	}
 
-	// Resolve the auth token at dispatch time — never cache it on the struct.
+	// Resolve the auth token at dispatch time - never cache it on the struct.
 	apiKey, err := c.secretSource.NamedProviderToken(c.entry.SecretRef)
 	if err != nil {
 		return supervisor.Result{}, fmt.Errorf("%w: SecretRef=%q: %w", ErrCodexSecretNotFound, c.entry.SecretRef, err)
 	}
 
 	prompt := buildCodexPrompt(task, c.worktree)
+	modelID := strings.TrimSpace(c.entry.ModelID)
 
-	// Codex CLI invocation: codex --model <model> --approval-policy never-require <prompt>
-	// The model flag sets which OpenAI model Codex uses.
-	// --approval-policy never-require enables unattended (non-interactive) operation.
-	args := []string{
-		"--model", c.entry.ModelID,
-		"--approval-policy", "never-require",
-		prompt,
+	var stdoutStr string
+	if c.runner != nil {
+		var sandboxArgs []string
+		if modelID != "" {
+			sandboxArgs = append(sandboxArgs, "--model", modelID)
+		}
+		sandboxArgs = append(sandboxArgs, "--approval-policy", "never-require", prompt)
+
+		var envPairs [][2]string
+		if hasActiveVaultProxy(c.runner) {
+			envPairs = append(envPairs, [2]string{CodexAPIKeyEnv, VaultProxyAuthPlaceholder})
+		} else {
+			envPairs = append(envPairs, [2]string{CodexAPIKeyEnv, apiKey})
+		}
+		if modelID != "" {
+			envPairs = append(envPairs, [2]string{"CODEX_MODEL", modelID})
+		}
+		unsetKeys := append([]string(nil), sandbox.HostSecretEnvNames...)
+		unsetKeys = append(unsetKeys, ClaudeCLIAuthEnv, ClaudeCLIOAuthEnv, GeminiAPIKeyEnv)
+
+		res, exitCode, runErr := sandbox.RunContext(ctx, c.runner, sandbox.Request{
+			Command:  sandbox.ShellExecCommand(envPairs, unsetKeys, "codex", sandboxArgs...),
+			Worktree: c.worktree,
+		})
+		if runErr != nil || exitCode != 0 {
+			return supervisor.Result{OK: false}, fmt.Errorf(
+				"executor: codex CLI failed: %w: %s",
+				formatSandboxFailure(runErr, exitCode),
+				sanitizeCodexOutput(res.Stdout, res.Stderr, apiKey),
+			)
+		}
+		stdoutStr = res.Stdout
+	} else {
+		if c.cmdFactory == nil && !c.allowUnsandboxed {
+			return supervisor.Result{}, ErrSandboxRunnerRequired
+		}
+		fn := c.cmdFactory
+		if fn == nil {
+			fn = exec.CommandContext
+		}
+		// Unsandboxed execution NEVER passes --approval-policy never-require.
+		var args []string
+		if modelID != "" {
+			args = append(args, "--model", modelID)
+		}
+		args = append(args, prompt)
+
+		cmd := fn(ctx, "codex", args...)
+		cmd.Dir = c.worktree
+		base := cmd.Env
+		if base == nil {
+			base = os.Environ()
+		}
+		cmd.Env = codexEnv(base, modelID, apiKey)
+		configureHostCmdProcessGroup(cmd)
+
+		var stdout bytes.Buffer
+		var stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+
+		if err := cmd.Run(); err != nil {
+			return supervisor.Result{OK: false}, fmt.Errorf(
+				"executor: codex CLI failed: %w: %s",
+				err,
+				sanitizeCodexOutput(stdout.String(), stderr.String(), apiKey),
+			)
+		}
+		stdoutStr = stdout.String()
 	}
 
-	cmd := c.cmdFactory(ctx, "codex", args...)
-	cmd.Dir = c.worktree
-	// Use the cmd's existing Env if the factory already set one (e.g. in tests);
-	// otherwise start from the process environment. Then inject the API key.
-	base := cmd.Env
-	if base == nil {
-		base = os.Environ()
-	}
-	cmd.Env = codexEnv(base, c.entry.ModelID, apiKey)
-
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	if err := cmd.Run(); err != nil {
-		return supervisor.Result{OK: false}, fmt.Errorf(
-			"executor: codex CLI failed: %w: %s",
-			err,
-			sanitizeCodexOutput(stdout.String(), stderr.String(), apiKey),
-		)
-	}
-
-	branch := extractCodexBranch(stdout.String())
+	branch := extractCodexBranch(stdoutStr)
 	if branch == "" {
 		return supervisor.Result{OK: false}, ErrCodexMissingBranch
 	}
@@ -143,22 +216,21 @@ BRANCH: <branch-name>
 	return prompt
 }
 
-// codexEnv constructs the subprocess environment with the Codex API key injected.
-// It takes the base environment (e.g. os.Environ()), strips any pre-existing
-// OPENAI_API_KEY, then injects the resolved key. This mirrors the pattern used
-// by claudeEnv and preserves other env vars (including test helper vars).
+// codexEnv constructs the subprocess environment with the Codex API key injected
+// and ambient host secrets scrubbed.
 func codexEnv(base []string, modelID, apiKey string) []string {
-	env := make([]string, 0, len(base)+2)
-	for _, entry := range base {
-		if strings.HasPrefix(entry, CodexAPIKeyEnv+"=") {
-			continue // strip pre-existing key — ours replaces it
+	scrubbed := scrubHostSecretsFromEnv(base, ClaudeCLIAuthEnv, ClaudeCLIOAuthEnv, GeminiAPIKeyEnv)
+	env := make([]string, 0, len(scrubbed)+2)
+	for _, entry := range scrubbed {
+		if strings.HasPrefix(entry, CodexAPIKeyEnv+"=") || strings.HasPrefix(entry, "CODEX_MODEL=") {
+			continue
 		}
 		env = append(env, entry)
 	}
-	env = append(env,
-		CodexAPIKeyEnv+"="+apiKey,
-		"CODEX_MODEL="+modelID,
-	)
+	env = append(env, CodexAPIKeyEnv+"="+apiKey)
+	if strings.TrimSpace(modelID) != "" {
+		env = append(env, "CODEX_MODEL="+strings.TrimSpace(modelID))
+	}
 	return env
 }
 

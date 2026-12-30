@@ -13,6 +13,7 @@ import (
 
 	"github.com/tkdtaylor/agent-builder/internal/executorharness"
 	"github.com/tkdtaylor/agent-builder/internal/registry"
+	"github.com/tkdtaylor/agent-builder/internal/sandbox"
 	"github.com/tkdtaylor/agent-builder/internal/secrets"
 	"github.com/tkdtaylor/agent-builder/internal/supervisor"
 )
@@ -30,7 +31,7 @@ const (
 	// ClaudeCLIBaseURLEnv redirects the Claude Code CLI to a custom endpoint.
 	// For local entries, this is set to the translation-proxy URL (e.g. http://localhost:8080).
 	// The translation proxy presents an Anthropic-compatible endpoint over a local OpenAI-API
-	// inference server (the LiteLLM / claude-code-router pattern — see internal/registry for
+	// inference server (the LiteLLM / claude-code-router pattern - see internal/registry for
 	// the named TranslationProxySeam constant). When non-empty, no cloud auth is injected.
 	ClaudeCLIBaseURLEnv = "ANTHROPIC_BASE_URL"
 
@@ -82,6 +83,7 @@ type ClaudeCLIConfig struct {
 	BaseURL          string // translation-proxy URL for local entries; empty for cloud entries
 	IngestionPolicy  ClaudeIngestionPolicy
 	IngestionHarness *executorharness.Harness
+	Runner           sandbox.Runner
 }
 
 // ClaudeCLI drives Claude Code in non-interactive mode against one target worktree.
@@ -95,6 +97,7 @@ type ClaudeCLI struct {
 	ingestionPolicy  ClaudeIngestionPolicy
 	ingestionHarness *executorharness.Harness
 	cmdFactory       claudeCommandCreator
+	runner           sandbox.Runner
 }
 
 // NewClaudeCLI constructs a Claude Code CLI executor with an explicit token.
@@ -109,7 +112,22 @@ func NewClaudeCLI(config ClaudeCLIConfig) *ClaudeCLI {
 		ingestionPolicy:  normalizeClaudeIngestionPolicy(config.IngestionPolicy),
 		ingestionHarness: config.IngestionHarness,
 		cmdFactory:       exec.CommandContext,
+		runner:           config.Runner,
 	}
+}
+
+// SetSandboxRunner configures a sandbox.Runner so Claude Code executes inside
+// an isolated sandbox invocation rather than directly on the host (task 187).
+func (e *ClaudeCLI) SetSandboxRunner(runner sandbox.Runner) {
+	if e != nil {
+		e.runner = runner
+	}
+}
+
+// WithSandboxRunner attaches runner to e and returns e for fluent wiring.
+func (e *ClaudeCLI) WithSandboxRunner(runner sandbox.Runner) *ClaudeCLI {
+	e.SetSandboxRunner(runner)
+	return e
 }
 
 // NewClaudeCLIFromEnv constructs a Claude Code CLI executor using ANTHROPIC_API_KEY
@@ -135,7 +153,7 @@ func NewClaudeCLIFromSecretSource(worktree string, src secrets.SecretSource) *Cl
 // a SecretSource. The worktree parameter is the path on disk where the CLI will operate.
 //
 // For cloud entries (entry.SecretRef != ""), the secret is resolved via
-// secretSource.ProviderToken() — no per-entry named resolution is applied here because
+// secretSource.ProviderToken() - no per-entry named resolution is applied here because
 // ClaudeCLI pre-dates the per-entry secret pattern; future tasks may refine this.
 //
 // For local entries (entry.SecretRef == ""), no cloud auth is injected. Instead,
@@ -208,11 +226,23 @@ func (e *ClaudeCLI) Run(ctx context.Context, task supervisor.Task) (supervisor.R
 
 // RunContext invokes the Claude Code CLI subprocess and returns the branch it reports.
 func (e *ClaudeCLI) RunContext(ctx context.Context, task supervisor.Task) (supervisor.Result, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := e.validate(task); err != nil {
 		return supervisor.Result{}, err
 	}
 
-	runDir, err := os.MkdirTemp("", "agent-builder-claude-cli-*")
+	tempParent := ""
+	tempPattern := "agent-builder-claude-cli-*"
+	if e.runner != nil {
+		// When running inside a sandbox, bind-mounted worktree storage is shared
+		// between host and sandbox while host /tmp may be isolated. Clean up runDir
+		// before RunContext returns so verification gates see a clean worktree.
+		tempParent = e.worktree
+		tempPattern = ".agent-builder-claude-cli-*"
+	}
+	runDir, err := os.MkdirTemp(tempParent, tempPattern)
 	if err != nil {
 		return supervisor.Result{}, fmt.Errorf("executor: create Claude CLI temp dir: %w", err)
 	}
@@ -227,17 +257,35 @@ func (e *ClaudeCLI) RunContext(ctx context.Context, task supervisor.Task) (super
 	if e.model != "" {
 		args = append(args, "--model", e.model)
 	}
-	cmd := e.cmdFactory(ctx, e.cliPath, args...)
-	cmd.Dir = e.worktree
-	cmd.Env = claudeEnv(os.Environ(), e.authToken, e.oauthToken, e.baseURL, runDir)
 
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	if e.runner != nil {
+		envPairs := e.sandboxEnvPairs(runDir)
+		res, exitCode, runErr := sandbox.RunContext(ctx, e.runner, sandbox.Request{
+			Command:  sandbox.ShellExecCommand(envPairs, sandbox.HostSecretEnvNames, e.cliPath, args...),
+			Worktree: e.worktree,
+		})
+		if runErr != nil || exitCode != 0 {
+			return supervisor.Result{OK: false}, fmt.Errorf(
+				"executor: Claude CLI %q failed: %w: %s",
+				e.cliPath,
+				formatSandboxFailure(runErr, exitCode),
+				sanitizeCLIOutput(res.Stdout, res.Stderr, e.authToken, e.oauthToken),
+			)
+		}
+	} else {
+		cmd := e.cmdFactory(ctx, e.cliPath, args...)
+		cmd.Dir = e.worktree
+		cmd.Env = claudeEnv(os.Environ(), e.authToken, e.oauthToken, e.baseURL, runDir)
+		configureHostCmdProcessGroup(cmd)
 
-	if err := cmd.Run(); err != nil {
-		return supervisor.Result{OK: false}, fmt.Errorf("executor: Claude CLI %q failed: %w: %s", e.cliPath, err, sanitizeCLIOutput(stdout.String(), stderr.String(), e.authToken, e.oauthToken))
+		var stdout bytes.Buffer
+		var stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+
+		if err := cmd.Run(); err != nil {
+			return supervisor.Result{OK: false}, fmt.Errorf("executor: Claude CLI %q failed: %w: %s", e.cliPath, err, sanitizeCLIOutput(stdout.String(), stderr.String(), e.authToken, e.oauthToken))
+		}
 	}
 
 	branchBytes, err := os.ReadFile(branchPath)
@@ -250,6 +298,29 @@ func (e *ClaudeCLI) RunContext(ctx context.Context, task supervisor.Task) (super
 	}
 
 	return supervisor.Result{Branch: branch, OK: true}, nil
+}
+
+func (e *ClaudeCLI) sandboxEnvPairs(tempHome string) [][2]string {
+	var pairs [][2]string
+	if e.baseURL != "" {
+		pairs = append(pairs,
+			[2]string{ClaudeCLIBaseURLEnv, e.baseURL},
+			[2]string{ClaudeCLIAuthTokenEnv, LocalProxyAuthPlaceholder},
+		)
+	} else if hasActiveVaultProxy(e.runner) {
+		pairs = append(pairs, [2]string{ClaudeCLIAuthEnv, VaultProxyAuthPlaceholder})
+	} else if strings.TrimSpace(e.oauthToken) != "" {
+		pairs = append(pairs, [2]string{ClaudeCLIOAuthEnv, e.oauthToken})
+	} else if strings.TrimSpace(e.authToken) != "" {
+		pairs = append(pairs, [2]string{ClaudeCLIAuthEnv, e.authToken})
+	}
+	pairs = append(pairs,
+		[2]string{"HOME", filepath.Join(tempHome, "home")},
+		[2]string{"XDG_CONFIG_HOME", filepath.Join(tempHome, "xdg-config")},
+		[2]string{"XDG_CACHE_HOME", filepath.Join(tempHome, "xdg-cache")},
+		[2]string{claudeCLIHistoryEnv, "1"},
+	)
+	return pairs
 }
 
 func (e *ClaudeCLI) validate(task supervisor.Task) error {
@@ -326,8 +397,9 @@ When finished, write only the produced branch name to this file:
 // When baseURL is empty (cloud entry), it injects exactly one cloud credential (OAuth
 // preferred over API key when both are set), and no placeholder.
 func claudeEnv(base []string, authToken, oauthToken, baseURL, tempHome string) []string {
-	env := make([]string, 0, len(base)+5)
-	for _, entry := range base {
+	scrubbed := scrubHostSecretsFromEnv(base, CodexAPIKeyEnv, GeminiAPIKeyEnv)
+	env := make([]string, 0, len(scrubbed)+5)
+	for _, entry := range scrubbed {
 		switch {
 		case strings.HasPrefix(entry, ClaudeCLIAuthEnv+"="):
 			continue

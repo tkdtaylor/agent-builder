@@ -111,10 +111,24 @@ func New(source TaskSource, executor supervisor.Executor, verifier supervisor.Ga
 	}, nil
 }
 
+// contextGate is implemented by gates that accept a cancellable context
+// (such as *gate.Gate and recipe gates embedding *gate.Gate).
+type contextGate interface {
+	VerifyContext(ctx context.Context, repoPath string) gate.Verdict
+}
+
 // RunOnce executes one pick -> attempt -> verify cycle. ctx is the
-// supervisor-threaded per-goal cancel context (task 155): it is forwarded to
-// Executor.Run so a caller cancellation reaches the in-flight executor.
+// supervisor-threaded per-goal cancel context (tasks 155, 187): it is forwarded
+// to Executor.Run and Gate.VerifyContext, and cancellation short-circuits
+// immediately by returning ctx.Err() rather than a retryable OutcomeFail.
 func (l *Loop) RunOnce(ctx context.Context) (Outcome, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return Outcome{}, err
+	}
+
 	trace := []State{StatePick}
 
 	task, ok, err := l.source.Next()
@@ -127,9 +141,18 @@ func (l *Loop) RunOnce(ctx context.Context) (Outcome, error) {
 			Trace: copyTrace(trace),
 		}, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return Outcome{Task: task, Trace: copyTrace(trace)}, err
+	}
 
 	trace = append(trace, StateAttempt)
 	result, err := l.executor.Run(ctx, task)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return Outcome{
+			Task:  task,
+			Trace: copyTrace(trace),
+		}, ctxErr
+	}
 	if err != nil {
 		return Outcome{
 			Kind:    OutcomeFail,
@@ -149,7 +172,20 @@ func (l *Loop) RunOnce(ctx context.Context) (Outcome, error) {
 	}
 
 	trace = append(trace, StateVerify)
-	verdict := l.gate.Verify(l.worktreePath)
+	var verdict gate.Verdict
+	if cg, ok := l.gate.(contextGate); ok {
+		verdict = cg.VerifyContext(ctx, l.worktreePath)
+	} else {
+		verdict = l.gate.Verify(l.worktreePath)
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return Outcome{
+			Task:    task,
+			Branch:  result.Branch,
+			Verdict: verdict,
+			Trace:   copyTrace(trace),
+		}, ctxErr
+	}
 	if !verdict.OK {
 		return Outcome{
 			Kind:    OutcomeFail,

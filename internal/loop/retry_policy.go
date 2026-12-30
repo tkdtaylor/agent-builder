@@ -120,10 +120,18 @@ func NewRetryingLoop(
 }
 
 // RunOnce picks one task and retries it up to MaxAttempts before escalation. ctx
-// is the supervisor-threaded per-goal cancel context (task 155): the SAME ctx is
-// forwarded to every bounded-retry attempt's Loop.RunOnce, so a caller
-// cancellation reaches whichever attempt's executor is in-flight.
+// is the supervisor-threaded per-goal cancel context (tasks 155, 187): the SAME
+// ctx is forwarded to every bounded-retry attempt's Loop.RunOnce, and any
+// cancellation immediately returns ctx.Err() without invoking Escalate,
+// consuming retry attempts, or writing needs-human status.
 func (l *RetryingLoop) RunOnce(ctx context.Context) (RetryOutcome, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return RetryOutcome{}, err
+	}
+
 	task, ok, err := l.source.Next()
 	if err != nil {
 		return RetryOutcome{}, fmt.Errorf("loop: pick next retry task: %w", err)
@@ -134,6 +142,9 @@ func (l *RetryingLoop) RunOnce(ctx context.Context) (RetryOutcome, error) {
 			Terminal: true,
 		}, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return RetryOutcome{}, err
+	}
 
 	if l.policy.MaxAttempts == 0 {
 		return l.markNeedsHuman(task, 0, Outcome{})
@@ -142,6 +153,9 @@ func (l *RetryingLoop) RunOnce(ctx context.Context) (RetryOutcome, error) {
 	currentExecutor := l.executor
 	var last Outcome
 	for attempt := 1; attempt <= l.policy.MaxAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return RetryOutcome{}, err
+		}
 		cycle, err := New(&singleTaskSource{task: task}, currentExecutor, l.gate, l.worktreePath)
 		if err != nil {
 			return RetryOutcome{}, err
@@ -149,6 +163,9 @@ func (l *RetryingLoop) RunOnce(ctx context.Context) (RetryOutcome, error) {
 
 		outcome, err := cycle.RunOnce(ctx)
 		if err != nil {
+			return RetryOutcome{}, err
+		}
+		if err := ctx.Err(); err != nil {
 			return RetryOutcome{}, err
 		}
 		last = outcome

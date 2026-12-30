@@ -9,8 +9,11 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/tkdtaylor/agent-builder/internal/registry"
+	"github.com/tkdtaylor/agent-builder/internal/sandbox"
 	"github.com/tkdtaylor/agent-builder/internal/secrets"
 	"github.com/tkdtaylor/agent-builder/internal/supervisor"
 )
@@ -32,17 +35,17 @@ type antigravityCommandCreator func(ctx context.Context, name string, args ...st
 // Antigravity uses subscription/OAuth authentication via its own keyring (~/.antigravity),
 // similar to task 132 (Gemini subscription mode). No API key is injected; the resolver
 // is not consulted. The SecretRef must be empty ("") for subscription entries.
-// The agy CLI is invoked in print mode with --model, --add-dir, --dangerously-skip-permissions,
-// and the task prompt. The subprocess inherits the process environment (HOME preserved)
-// so agy can access its keyring.
 //
-// Isolation is provided by the outer exec-sandbox perimeter; --dangerously-skip-permissions
-// is safe only because the executor runs inside that sandbox. Comment in the code explains
-// why we skip agy's own sandbox flag.
+// Isolation is provided by the outer sandbox.Runner perimeter; --dangerously-skip-permissions
+// is passed ONLY when executing inside a configured sandbox.Runner. Direct host execution
+// without a sandbox.Runner fails closed with ErrSandboxRunnerRequired (and any explicit
+// unsandboxed test seam omits --dangerously-skip-permissions and scrubs host secrets).
 type AntigravityCLI struct {
-	entry      registry.RegistryEntry
-	worktree   string
-	cmdFactory antigravityCommandCreator
+	entry            registry.RegistryEntry
+	worktree         string
+	cmdFactory       antigravityCommandCreator
+	runner           sandbox.Runner
+	allowUnsandboxed bool
 }
 
 // Compile-time assertion: AntigravityCLI satisfies supervisor.Executor.
@@ -52,10 +55,33 @@ var _ supervisor.Executor = (*AntigravityCLI)(nil)
 // The entry must have SecretRef == "" (subscription mode); no secrets are resolved at Run time.
 func NewAntigravityCLI(entry registry.RegistryEntry, _ secrets.SecretSource, worktree string) *AntigravityCLI {
 	return &AntigravityCLI{
-		entry:      entry,
-		worktree:   strings.TrimSpace(worktree),
-		cmdFactory: exec.CommandContext,
+		entry:    entry,
+		worktree: strings.TrimSpace(worktree),
 	}
+}
+
+// SetSandboxRunner configures a sandbox.Runner so Antigravity executes inside an
+// isolated sandbox invocation rather than directly on the host (task 187).
+func (a *AntigravityCLI) SetSandboxRunner(runner sandbox.Runner) {
+	if a != nil {
+		a.runner = runner
+	}
+}
+
+// WithSandboxRunner attaches runner to a and returns a for fluent wiring.
+func (a *AntigravityCLI) WithSandboxRunner(runner sandbox.Runner) *AntigravityCLI {
+	a.SetSandboxRunner(runner)
+	return a
+}
+
+// AllowUnsandboxed opts into the unsandboxed host test seam. When used without a
+// sandbox.Runner, --dangerously-skip-permissions is omitted and ambient host
+// secrets are scrubbed from the subprocess environment.
+func (a *AntigravityCLI) AllowUnsandboxed() *AntigravityCLI {
+	if a != nil {
+		a.allowUnsandboxed = true
+	}
+	return a
 }
 
 // Run invokes the Antigravity CLI subprocess and returns the branch it produces.
@@ -66,56 +92,83 @@ func (a *AntigravityCLI) Run(ctx context.Context, task supervisor.Task) (supervi
 
 // run is the internal implementation that accepts an explicit context.
 func (a *AntigravityCLI) run(ctx context.Context, task supervisor.Task) (supervisor.Result, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if strings.TrimSpace(a.worktree) == "" {
 		return supervisor.Result{}, ErrAntigravityBlankWorktree
 	}
 
 	prompt := buildAntigravityPrompt(task, a.worktree)
+	modelID := strings.TrimSpace(a.entry.ModelID)
 
-	// Antigravity CLI invocation in print mode:
-	// agy --print "<prompt>" --model <model> --add-dir <worktree> --dangerously-skip-permissions
-	// The prompt is the value of --print, not a positional argument.
-	args := []string{
-		"--print", prompt,
-		"--model", a.entry.ModelID,
-		"--add-dir", a.worktree,
-		"--dangerously-skip-permissions",
+	args := []string{"--print", prompt}
+	if modelID != "" {
+		args = append(args, "--model", modelID)
 	}
+	args = append(args, "--add-dir", a.worktree)
 
-	cmd := a.cmdFactory(ctx, "agy", args...)
-	cmd.Dir = a.worktree
+	var stdoutStr string
+	if a.runner != nil {
+		// --dangerously-skip-permissions is safe ONLY inside the outer sandbox perimeter.
+		sandboxArgs := append(append([]string(nil), args...), "--dangerously-skip-permissions")
+		unsetKeys := append([]string(nil), sandbox.HostSecretEnvNames...)
+		unsetKeys = append(unsetKeys, ClaudeCLIAuthEnv, ClaudeCLIOAuthEnv, CodexAPIKeyEnv, GeminiAPIKeyEnv)
+		res, exitCode, runErr := sandbox.RunContext(ctx, a.runner, sandbox.Request{
+			Command:  sandbox.ShellExecCommand(nil, unsetKeys, "agy", sandboxArgs...),
+			Worktree: a.worktree,
+		})
+		if runErr != nil || exitCode != 0 {
+			return supervisor.Result{OK: false}, fmt.Errorf(
+				"executor: antigravity CLI failed: %w: %s",
+				formatSandboxFailure(runErr, exitCode),
+				sanitizeAntigravityOutput(res.Stdout, res.Stderr),
+			)
+		}
+		stdoutStr = res.Stdout
+	} else {
+		if a.cmdFactory == nil && !a.allowUnsandboxed {
+			return supervisor.Result{}, ErrSandboxRunnerRequired
+		}
+		fn := a.cmdFactory
+		if fn == nil {
+			fn = exec.CommandContext
+		}
+		// Unsandboxed execution NEVER passes --dangerously-skip-permissions.
+		cmd := fn(ctx, "agy", args...)
+		cmd.Dir = a.worktree
 
-	// Subscription mode: inherit the full process environment so agy can access
-	// its keyring at ~/.antigravity (set by Google Sign-In auth).
-	base := cmd.Env
-	if base == nil {
-		base = os.Environ()
-	}
-	cmd.Env = base
+		base := cmd.Env
+		if base == nil {
+			base = os.Environ()
+		}
+		cmd.Env = scrubHostSecretsFromEnv(base, ClaudeCLIAuthEnv, ClaudeCLIOAuthEnv, CodexAPIKeyEnv, GeminiAPIKeyEnv)
+		configureHostCmdProcessGroup(cmd)
 
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+		var stdout bytes.Buffer
+		var stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
 
-	if err := cmd.Run(); err != nil {
-		return supervisor.Result{OK: false}, fmt.Errorf(
-			"executor: antigravity CLI failed: %w: %s",
-			err,
-			sanitizeAntigravityOutput(stdout.String(), stderr.String()),
-		)
+		if err := cmd.Run(); err != nil {
+			return supervisor.Result{OK: false}, fmt.Errorf(
+				"executor: antigravity CLI failed: %w: %s",
+				err,
+				sanitizeAntigravityOutput(stdout.String(), stderr.String()),
+			)
+		}
+		stdoutStr = stdout.String()
 	}
 
 	// Resolve the branch name: prefer agy's BRANCH: line, else fall back to task/<id>.
-	branch := extractAntigravityBranch(stdout.String())
+	branch := extractAntigravityBranch(stdoutStr)
 	if branch == "" {
 		branch = "task/" + task.ID
 	}
 
 	// Check if there are any changes to commit. Git add -A succeeds even on no changes,
 	// so we verify by attempting to commit and detecting the "nothing to commit" error.
-	if err := a.commitWorktree(branch, task.ID); err != nil {
-		// If the commit fails due to no changes, return a descriptive error.
+	if err := a.commitWorktree(ctx, branch, task.ID); err != nil {
 		if errors.Is(err, errWorktreeNoChanges) {
 			return supervisor.Result{OK: false}, ErrAntigravityNoChanges
 		}
@@ -178,35 +231,40 @@ var errWorktreeNoChanges = errors.New("executor: worktree has no changes to comm
 // state and commits all changes onto it. The executor owns this step to ensure the
 // published branch deterministically contains agy's edits. Identity is set per-command
 // so the commit succeeds even on a repo without a configured user.
-// If the worktree has no changes, it returns errWorktreeNoChanges (not a fatal error,
-// but a signal that the run produced no work).
-func (a *AntigravityCLI) commitWorktree(branch, taskID string) error {
+func (a *AntigravityCLI) commitWorktree(ctx context.Context, branch, taskID string) error {
 	worktree := a.worktree
-
-	// Check for changes first (git add -A, then git status).
-	// This lets us detect "no changes" before creating the branch.
-	cmd := exec.Command("git", "add", "-A")
-	cmd.Dir = worktree
-	if out, err := cmd.CombinedOutput(); err != nil {
-		outStr := strings.TrimSpace(string(out))
-		return fmt.Errorf("commit worktree (git add): %w: %s", err, outStr)
+	env := scrubbedGitEnv()
+	runGit := func(args ...string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Dir = worktree
+		cmd.Env = env
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error {
+			if cmd.Process == nil {
+				return nil
+			}
+			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		cmd.WaitDelay = 200 * time.Millisecond
+		out, err := cmd.CombinedOutput()
+		if ctx.Err() != nil && cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		return out, err
 	}
 
-	// Check if there are staged changes via git status.
-	cmd = exec.Command("git", "status", "--porcelain")
-	cmd.Dir = worktree
-	out, err := cmd.CombinedOutput()
+	if out, err := runGit("add", "-A"); err != nil {
+		return fmt.Errorf("commit worktree (git add): %w: %s", err, strings.TrimSpace(string(out)))
+	}
+
+	out, err := runGit("status", "--porcelain")
 	if err != nil {
-		outStr := strings.TrimSpace(string(out))
-		return fmt.Errorf("commit worktree (git status): %w: %s", err, outStr)
+		return fmt.Errorf("commit worktree (git status): %w: %s", err, strings.TrimSpace(string(out)))
 	}
-
-	// If there are no staged changes, return early without creating a branch.
 	if strings.TrimSpace(string(out)) == "" {
 		return errWorktreeNoChanges
 	}
 
-	// Now create the branch and commit.
 	steps := [][]string{
 		{"checkout", "-B", branch},
 		{
@@ -216,12 +274,9 @@ func (a *AntigravityCLI) commitWorktree(branch, taskID string) error {
 		},
 	}
 	for _, args := range steps {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = worktree
-		out, err := cmd.CombinedOutput()
+		out, err := runGit(args...)
 		if err != nil {
-			outStr := strings.TrimSpace(string(out))
-			return fmt.Errorf("commit worktree (git %s): %w: %s", strings.Join(args, " "), err, outStr)
+			return fmt.Errorf("commit worktree (git %s): %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 		}
 	}
 	return nil

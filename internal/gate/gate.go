@@ -9,7 +9,26 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/tkdtaylor/agent-builder/internal/sandbox"
 )
+
+type gateRunnerContextKey struct{}
+
+func withGateSandboxRunner(ctx context.Context, runner sandbox.Runner) context.Context {
+	if runner == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, gateRunnerContextKey{}, runner)
+}
+
+func gateSandboxRunnerFromContext(ctx context.Context) sandbox.Runner {
+	if ctx == nil {
+		return nil
+	}
+	runner, _ := ctx.Value(gateRunnerContextKey{}).(sandbox.Runner)
+	return runner
+}
 
 var (
 	// ErrNoSteps means a Gate was constructed without any verification steps.
@@ -65,7 +84,8 @@ type Verdict struct {
 
 // Gate runs configured verification steps in registration order.
 type Gate struct {
-	steps []registeredStep
+	steps  []registeredStep
+	runner sandbox.Runner
 }
 
 type registeredStep struct {
@@ -105,6 +125,21 @@ func New(steps ...Step) (*Gate, error) {
 	return &Gate{steps: registered}, nil
 }
 
+// SetSandboxRunner configures a sandbox.Runner so command-backed verification
+// steps execute inside isolated sandbox invocations rather than directly on the
+// host (task 187).
+func (g *Gate) SetSandboxRunner(runner sandbox.Runner) {
+	if g != nil {
+		g.runner = runner
+	}
+}
+
+// WithSandboxRunner attaches runner to g and returns g for fluent wiring.
+func (g *Gate) WithSandboxRunner(runner sandbox.Runner) *Gate {
+	g.SetSandboxRunner(runner)
+	return g
+}
+
 // Verify runs every configured blocking step until all pass or one fails.
 func (g *Gate) Verify(repoPath string) Verdict {
 	return g.VerifyContext(context.Background(), repoPath)
@@ -141,13 +176,14 @@ func (g *Gate) VerifyContext(ctx context.Context, repoPath string) Verdict {
 		}
 	}
 
+	stepCtx := withGateSandboxRunner(ctx, g.runner)
 	verdict := Verdict{
 		OK:      true,
 		Results: make([]StepResult, 0, len(g.steps)),
 	}
 
 	for _, step := range g.steps {
-		if err := ctx.Err(); err != nil {
+		if err := stepCtx.Err(); err != nil {
 			verdict.OK = false
 			verdict.Results = append(verdict.Results, StepResult{
 				Name:   step.name,
@@ -160,7 +196,7 @@ func (g *Gate) VerifyContext(ctx context.Context, repoPath string) Verdict {
 		start := time.Now()
 		var result StepResult
 		if ctxStep, ok := step.step.(ContextStep); ok {
-			result = ctxStep.RunContext(ctx, repoPath)
+			result = ctxStep.RunContext(stepCtx, repoPath)
 		} else {
 			result = step.step.Run(repoPath)
 		}

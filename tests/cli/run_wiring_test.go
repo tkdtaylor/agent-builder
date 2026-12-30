@@ -231,33 +231,11 @@ func TestRuntimeRunWiresExecSandboxBackend(t *testing.T) {
 	fixture := newRunFixture(t, "ready")
 	env := fixture.env()
 
-	// Create a fake exec-sandbox binary that records invocations and returns success.
+	// Compile a fake exec-sandbox binary that records invocations, executes the
+	// RunRequest payload in run.workdir, and returns the blockResult JSON so
+	// sandboxed executor and gate steps run through execsandbox.Runner.
 	execSandboxLog := filepath.Join(filepath.Dir(fixture.launcherLog), "exec-sandbox.log")
-	execSandboxBin := filepath.Join(fixture.shimDir, "exec-sandbox")
-	execSandboxScript := fmt.Sprintf(`#!/bin/bash
-# Read the JSON request from stdin and record it.
-cat > /dev/null
-# Write back a minimal valid result JSON.
-printf '{
-  "stdout": "",
-  "stderr": "",
-  "exit_code": 0,
-  "sandbox_status": {
-    "sandbox_id": "sbx-test",
-    "tier": "bubblewrap",
-    "duration_ms": 10,
-    "secrets_injected": [],
-    "status": "clean",
-    "limits": {"cpu_count": 0, "memory_mb": 0, "pids": 0, "disk_mb": 0, "timeout_sec": 0, "degraded": []}
-  }
-}'
-# Record that exec-sandbox was invoked.
-echo "exec-sandbox invoked" >> %s
-`, shellQuoteForRun(execSandboxLog))
-	writeFile(t, execSandboxBin, execSandboxScript)
-	if err := os.Chmod(execSandboxBin, 0o755); err != nil {
-		t.Fatalf("chmod fake exec-sandbox: %v", err)
-	}
+	execSandboxBin := buildFakeExecSandboxForRun(t, fixture.shimDir, execSandboxLog)
 
 	// Set the env var to point to our fake exec-sandbox binary.
 	env[runtimewiring.EnvExecSandboxBin] = execSandboxBin
@@ -712,3 +690,95 @@ func readRuntimeText(t *testing.T, path string) string {
 func shellQuoteForRun(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
 }
+
+func buildFakeExecSandboxForRun(t *testing.T, dir, logPath string) string {
+	t.Helper()
+	srcDir := t.TempDir()
+	srcPath := filepath.Join(srcDir, "main.go")
+	binPath := filepath.Join(dir, "exec-sandbox")
+	src := strings.ReplaceAll(fakeExecSandboxRunSource, "__LOG_PATH__", logPath)
+	writeFile(t, srcPath, src)
+	cmd := exec.Command("go", "build", "-o", binPath, srcPath)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build fake exec-sandbox: %v\n%s", err, out)
+	}
+	return binPath
+}
+
+const fakeExecSandboxRunSource = `package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+)
+
+type incomingRunReq struct {
+	Run struct {
+		Payload string ` + "`json:\"payload\"`" + `
+		Workdir string ` + "`json:\"workdir\"`" + `
+		Tier    string ` + "`json:\"tier\"`" + `
+	} ` + "`json:\"run\"`" + `
+}
+
+func main() {
+	data, _ := io.ReadAll(os.Stdin)
+	if f, err := os.OpenFile("__LOG_PATH__", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
+		_, _ = f.WriteString("exec-sandbox invoked ")
+		_, _ = f.Write(data)
+		_, _ = f.WriteString("\n")
+		_ = f.Close()
+	}
+
+	var req incomingRunReq
+	_ = json.Unmarshal(data, &req)
+	tier := req.Run.Tier
+	if tier == "" {
+		tier = "bubblewrap"
+	}
+
+	var stdout, stderr bytes.Buffer
+	exitCode := 0
+	if req.Run.Payload != "" {
+		cmd := exec.Command("/bin/sh", "-c", req.Run.Payload)
+		if req.Run.Workdir != "" {
+			cmd.Dir = req.Run.Workdir
+		}
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			var exitErr *exec.ExitError
+			if errors.As(err, &exitErr) {
+				exitCode = exitErr.ExitCode()
+			} else {
+				exitCode = 1
+			}
+		}
+	}
+
+	resp := map[string]any{
+		"stdout":    stdout.String(),
+		"stderr":    stderr.String(),
+		"exit_code": exitCode,
+		"sandbox_status": map[string]any{
+			"sandbox_id":       "sbx-test",
+			"tier":             tier,
+			"duration_ms":      10,
+			"secrets_injected": []string{},
+			"status":           "clean",
+			"limits": map[string]any{
+				"cpu_count":   0,
+				"memory_mb":   0,
+				"pids":        0,
+				"disk_mb":     0,
+				"timeout_sec": 0,
+				"degraded":    []string{},
+			},
+		},
+	}
+	_ = json.NewEncoder(os.Stdout).Encode(resp)
+}
+`

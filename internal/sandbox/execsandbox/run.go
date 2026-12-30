@@ -29,7 +29,7 @@ type Runner struct {
 	binPath string
 }
 
-var _ sandbox.Runner = (*Runner)(nil)
+var _ sandbox.ContextRunner = (*Runner)(nil)
 
 // New constructs an exec-sandbox-backed Runner with the given binary path.
 // It does not validate the path until Run() is called; that way misconfiguration
@@ -45,6 +45,18 @@ func New(binPath string) *Runner {
 // execs the binary, writes the JSON to stdin, reads the result from stdout,
 // and parses it back into Result plus exit code and SandboxStatus.
 func (r *Runner) Run(req sandbox.Request) (sandbox.Result, int, error) {
+	return r.RunContext(context.Background(), req)
+}
+
+// RunContext executes req.Command through the exec-sandbox block binary while
+// observing ctx cancellation in addition to req.Limits.WallClockTimeout.
+func (r *Runner) RunContext(ctx context.Context, req sandbox.Request) (sandbox.Result, int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return sandbox.Result{}, -1, err
+	}
 	if err := sandbox.ValidateRequest(req); err != nil {
 		return sandbox.Result{}, 0, err
 	}
@@ -100,7 +112,7 @@ func (r *Runner) Run(req sandbox.Request) (sandbox.Result, int, error) {
 		return sandbox.Result{}, 0, fmt.Errorf("execsandbox: marshal request JSON: %w", err)
 	}
 
-	stdoutBytes, stderrStr, exitCode, err := defaultInvoker(absPath, reqJSON, req.Limits.WallClockTimeout)
+	stdoutBytes, stderrStr, exitCode, err := defaultInvoker(ctx, absPath, reqJSON, req.Limits.WallClockTimeout)
 	if err != nil {
 		return sandbox.Result{}, exitCode, err
 	}
@@ -154,11 +166,14 @@ func hostTimeoutSlack(timeout time.Duration) time.Duration {
 	return slack
 }
 
-func defaultInvoker(absPath string, reqJSON []byte, wallClockTimeout time.Duration) ([]byte, string, int, error) {
-	ctx := context.Background()
+func defaultInvoker(parentCtx context.Context, absPath string, reqJSON []byte, wallClockTimeout time.Duration) ([]byte, string, int, error) {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx := parentCtx
 	cancel := func() {}
 	if wallClockTimeout > 0 {
-		ctx, cancel = context.WithTimeout(ctx, wallClockTimeout+hostTimeoutSlack(wallClockTimeout))
+		ctx, cancel = context.WithTimeout(parentCtx, wallClockTimeout+hostTimeoutSlack(wallClockTimeout))
 	}
 	defer cancel()
 
@@ -202,6 +217,9 @@ func defaultInvoker(absPath string, reqJSON []byte, wallClockTimeout time.Durati
 	}
 	close(runDone)
 
+	if parentErr := parentCtx.Err(); parentErr != nil {
+		return nil, stderr.String(), -1, fmt.Errorf("execsandbox: cancelled: %w", parentErr)
+	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, stderr.String(), -1, fmt.Errorf("execsandbox: wall-clock timeout (%s) exceeded: %w", wallClockTimeout, ctxErr)
 	}

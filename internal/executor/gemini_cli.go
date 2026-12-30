@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/tkdtaylor/agent-builder/internal/registry"
+	"github.com/tkdtaylor/agent-builder/internal/sandbox"
 	"github.com/tkdtaylor/agent-builder/internal/secrets"
 	"github.com/tkdtaylor/agent-builder/internal/supervisor"
 )
@@ -45,6 +46,7 @@ type GeminiCLI struct {
 	secretSource secrets.SecretSource
 	worktree     string
 	cmdFactory   geminiCommandCreator
+	runner       sandbox.Runner
 }
 
 // Compile-time assertion: GeminiCLI satisfies supervisor.Executor.
@@ -52,7 +54,7 @@ var _ supervisor.Executor = (*GeminiCLI)(nil)
 
 // NewGeminiCLI constructs a GeminiCLI adapter from a RegistryEntry and a SecretSource.
 // The worktree parameter is the path on disk where the Gemini CLI will operate.
-// Auth is resolved at Run time via entry.SecretRef → secretSource.NamedProviderToken.
+// Auth is resolved at Run time via entry.SecretRef -> secretSource.NamedProviderToken.
 func NewGeminiCLI(entry registry.RegistryEntry, secretSource secrets.SecretSource, worktree string) *GeminiCLI {
 	return &GeminiCLI{
 		entry:        entry,
@@ -60,6 +62,20 @@ func NewGeminiCLI(entry registry.RegistryEntry, secretSource secrets.SecretSourc
 		worktree:     strings.TrimSpace(worktree),
 		cmdFactory:   exec.CommandContext,
 	}
+}
+
+// SetSandboxRunner configures a sandbox.Runner so Gemini executes inside an
+// isolated sandbox invocation rather than directly on the host (task 187).
+func (g *GeminiCLI) SetSandboxRunner(runner sandbox.Runner) {
+	if g != nil {
+		g.runner = runner
+	}
+}
+
+// WithSandboxRunner attaches runner to g and returns g for fluent wiring.
+func (g *GeminiCLI) WithSandboxRunner(runner sandbox.Runner) *GeminiCLI {
+	g.SetSandboxRunner(runner)
+	return g
 }
 
 // Run invokes the Gemini CLI subprocess and returns the branch it produces.
@@ -70,6 +86,9 @@ func (g *GeminiCLI) Run(ctx context.Context, task supervisor.Task) (supervisor.R
 
 // run is the internal implementation that accepts an explicit context.
 func (g *GeminiCLI) run(ctx context.Context, task supervisor.Task) (supervisor.Result, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if strings.TrimSpace(g.worktree) == "" {
 		return supervisor.Result{}, ErrGeminiBlankWorktree
 	}
@@ -78,7 +97,7 @@ func (g *GeminiCLI) run(ctx context.Context, task supervisor.Task) (supervisor.R
 	// Branch on SecretRef early: empty means subscription/OAuth mode; non-empty means API-key mode.
 	// For API-key mode, resolve the auth token BEFORE creating the subprocess command.
 	if g.entry.SecretRef != "" {
-		// API-key mode: resolve the auth token at dispatch time — never cache it on the struct.
+		// API-key mode: resolve the auth token at dispatch time - never cache it on the struct.
 		var err error
 		apiKey, err = g.secretSource.NamedProviderToken(g.entry.SecretRef)
 		if err != nil {
@@ -87,48 +106,76 @@ func (g *GeminiCLI) run(ctx context.Context, task supervisor.Task) (supervisor.R
 	}
 
 	prompt := buildGeminiPrompt(task, g.worktree)
+	modelID := strings.TrimSpace(g.entry.ModelID)
 
-	// Gemini CLI invocation: gemini --model <model> <prompt>
-	// The model flag sets which Gemini model is used.
-	// The prompt is passed as a positional argument.
-	args := []string{
-		"--model", g.entry.ModelID,
-		prompt,
+	var args []string
+	if modelID != "" {
+		args = append(args, "--model", modelID)
 	}
+	args = append(args, prompt)
 
-	cmd := g.cmdFactory(ctx, "gemini", args...)
-	cmd.Dir = g.worktree
-
-	// Use the cmd's existing Env if the factory already set one (e.g. in tests);
-	// otherwise start from the process environment.
-	base := cmd.Env
-	if base == nil {
-		base = os.Environ()
-	}
-
-	// Configure the environment based on auth mode.
-	if g.entry.SecretRef == "" {
-		// Subscription mode: use cached OAuth login, no API key injection.
-		cmd.Env = geminiSubscriptionEnv(base, g.entry.ModelID)
+	var stdoutStr string
+	if g.runner != nil {
+		var envPairs [][2]string
+		if g.entry.SecretRef != "" {
+			if hasActiveVaultProxy(g.runner) {
+				envPairs = append(envPairs, [2]string{GeminiAPIKeyEnv, VaultProxyAuthPlaceholder})
+			} else {
+				envPairs = append(envPairs, [2]string{GeminiAPIKeyEnv, apiKey})
+			}
+		}
+		if modelID != "" {
+			envPairs = append(envPairs, [2]string{"GEMINI_MODEL", modelID})
+		}
+		unsetKeys := append([]string(nil), sandbox.HostSecretEnvNames...)
+		unsetKeys = append(unsetKeys, ClaudeCLIAuthEnv, ClaudeCLIOAuthEnv, CodexAPIKeyEnv)
+		if g.entry.SecretRef == "" {
+			unsetKeys = append(unsetKeys, GeminiAPIKeyEnv)
+		}
+		res, exitCode, runErr := sandbox.RunContext(ctx, g.runner, sandbox.Request{
+			Command:  sandbox.ShellExecCommand(envPairs, unsetKeys, "gemini", args...),
+			Worktree: g.worktree,
+		})
+		if runErr != nil || exitCode != 0 {
+			return supervisor.Result{OK: false}, fmt.Errorf(
+				"executor: gemini CLI failed: %w: %s",
+				formatSandboxFailure(runErr, exitCode),
+				sanitizeGeminiOutput(res.Stdout, res.Stderr, apiKey),
+			)
+		}
+		stdoutStr = res.Stdout
 	} else {
-		// API-key mode: inject the resolved token.
-		cmd.Env = geminiEnv(base, g.entry.ModelID, apiKey)
+		cmd := g.cmdFactory(ctx, "gemini", args...)
+		cmd.Dir = g.worktree
+
+		base := cmd.Env
+		if base == nil {
+			base = os.Environ()
+		}
+
+		if g.entry.SecretRef == "" {
+			cmd.Env = geminiSubscriptionEnv(base, modelID)
+		} else {
+			cmd.Env = geminiEnv(base, modelID, apiKey)
+		}
+		configureHostCmdProcessGroup(cmd)
+
+		var stdout bytes.Buffer
+		var stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+
+		if err := cmd.Run(); err != nil {
+			return supervisor.Result{OK: false}, fmt.Errorf(
+				"executor: gemini CLI failed: %w: %s",
+				err,
+				sanitizeGeminiOutput(stdout.String(), stderr.String(), apiKey),
+			)
+		}
+		stdoutStr = stdout.String()
 	}
 
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	if err := cmd.Run(); err != nil {
-		return supervisor.Result{OK: false}, fmt.Errorf(
-			"executor: gemini CLI failed: %w: %s",
-			err,
-			sanitizeGeminiOutput(stdout.String(), stderr.String(), apiKey),
-		)
-	}
-
-	branch := extractGeminiBranch(stdout.String())
+	branch := extractGeminiBranch(stdoutStr)
 	if branch == "" {
 		return supervisor.Result{OK: false}, ErrGeminiMissingBranch
 	}
@@ -157,38 +204,37 @@ BRANCH: <branch-name>
 	return prompt
 }
 
-// geminiEnv constructs the subprocess environment with the Gemini API key injected.
-// It takes the base environment (e.g. os.Environ()), strips any pre-existing
-// GEMINI_API_KEY, then injects the resolved key. This mirrors the pattern used
-// by codexEnv and preserves other env vars (including test helper vars).
+// geminiEnv constructs the subprocess environment with the Gemini API key injected
+// and ambient host secrets scrubbed.
 func geminiEnv(base []string, modelID, apiKey string) []string {
-	env := make([]string, 0, len(base)+2)
-	for _, entry := range base {
-		if strings.HasPrefix(entry, GeminiAPIKeyEnv+"=") {
-			continue // strip pre-existing key — ours replaces it
+	scrubbed := scrubHostSecretsFromEnv(base, ClaudeCLIAuthEnv, ClaudeCLIOAuthEnv, CodexAPIKeyEnv)
+	env := make([]string, 0, len(scrubbed)+2)
+	for _, entry := range scrubbed {
+		if strings.HasPrefix(entry, GeminiAPIKeyEnv+"=") || strings.HasPrefix(entry, "GEMINI_MODEL=") {
+			continue
 		}
 		env = append(env, entry)
 	}
-	env = append(env,
-		GeminiAPIKeyEnv+"="+apiKey,
-		"GEMINI_MODEL="+modelID,
-	)
+	env = append(env, GeminiAPIKeyEnv+"="+apiKey)
+	if strings.TrimSpace(modelID) != "" {
+		env = append(env, "GEMINI_MODEL="+strings.TrimSpace(modelID))
+	}
 	return env
 }
 
 // geminiSubscriptionEnv constructs the subprocess environment for subscription/OAuth mode.
-// It takes the base environment, strips any pre-existing GEMINI_API_KEY (to force OAuth),
-// sets GEMINI_MODEL, and preserves HOME and other env vars so the gemini CLI uses its
-// cached OAuth login (~/.gemini).
 func geminiSubscriptionEnv(base []string, modelID string) []string {
-	env := make([]string, 0, len(base)+1)
-	for _, entry := range base {
-		if strings.HasPrefix(entry, GeminiAPIKeyEnv+"=") {
-			continue // strip pre-existing key — force OAuth
+	scrubbed := scrubHostSecretsFromEnv(base, ClaudeCLIAuthEnv, ClaudeCLIOAuthEnv, CodexAPIKeyEnv)
+	env := make([]string, 0, len(scrubbed)+1)
+	for _, entry := range scrubbed {
+		if strings.HasPrefix(entry, GeminiAPIKeyEnv+"=") || strings.HasPrefix(entry, "GEMINI_MODEL=") {
+			continue
 		}
 		env = append(env, entry)
 	}
-	env = append(env, "GEMINI_MODEL="+modelID)
+	if strings.TrimSpace(modelID) != "" {
+		env = append(env, "GEMINI_MODEL="+strings.TrimSpace(modelID))
+	}
 	return env
 }
 

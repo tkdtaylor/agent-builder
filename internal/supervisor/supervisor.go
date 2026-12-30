@@ -364,6 +364,15 @@ func (s *Supervisor) Run(ctx context.Context) (err error) {
 
 	select {
 	case result := <-loopResult:
+		if ctx.Err() != nil && result.err != nil {
+			outcome = RunOutcomeFailed
+			cancelErr := fmt.Errorf("%w: %v", ErrRunCancelled, ctx.Err())
+			s.logCancel(handle, cancelErr)
+			alreadyDone := make(chan loopRunResult, 1)
+			alreadyDone <- result
+			err = s.killAndJoin(handle, cancelErr, alreadyDone)
+			return err
+		}
 		err = result.err
 	case <-ctx.Done():
 		outcome = RunOutcomeFailed
