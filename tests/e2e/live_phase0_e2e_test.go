@@ -192,7 +192,7 @@ func TestProbe(t *testing.T) {
 		if err := cmd.Run(); err != nil {
 			t.Fatalf("git add: %v", err)
 		}
-		cmd = exec.Command("git", "commit", "-m", "initial")
+		cmd = exec.Command("git", "-c", "user.name=Test User", "-c", "user.email=test@example.com", "commit", "-m", "initial")
 		cmd.Dir = worktree
 		if err := cmd.Run(); err != nil {
 			t.Fatalf("git commit: %v", err)

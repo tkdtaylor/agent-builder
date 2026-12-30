@@ -97,7 +97,7 @@ func TestLiveBranchPRPublication_TC034(t *testing.T) {
 		t.Fatalf("failed to git add: %v", err)
 	}
 
-	if err := exec.Command("git", "-C", tmpRepo, "commit", "-m", "live test commit").Run(); err != nil {
+	if err := exec.Command("git", "-C", tmpRepo, "-c", "user.name=Test User", "-c", "user.email=test@example.com", "commit", "-m", "live test commit").Run(); err != nil {
 		t.Fatalf("failed to git commit: %v", err)
 	}
 

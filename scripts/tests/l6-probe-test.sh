@@ -1371,7 +1371,7 @@ func TestFixture(t *testing.T) {
 EOF
 
                 PATH="$real_path" git add -A > /dev/null 2>&1
-                PATH="$real_path" git commit -m "initial" > /dev/null 2>&1
+                PATH="$real_path" git -c user.name="Test User" -c user.email="test@example.com" commit -m "initial" > /dev/null 2>&1
                 cd "$old_pwd"
             else
                 # Clone the l6 remote (full clone, no shallow depth)
@@ -1405,7 +1405,7 @@ func TestFixture(t *testing.T) {
 EOF
 
                     PATH="$real_path" git add -A > /dev/null 2>&1
-                    PATH="$real_path" git commit -m "initial" > /dev/null 2>&1
+                    PATH="$real_path" git -c user.name="Test User" -c user.email="test@example.com" commit -m "initial" > /dev/null 2>&1
                     cd "$old_pwd"
                 }
             fi

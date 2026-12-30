@@ -165,7 +165,7 @@ func TestRunCommandAllowed(t *testing.T) {
 
 	// Initialize a git repo
 	runInWorktree(t, tmpDir, "git", "init", "--initial-branch=main", ".")
-	runInWorktree(t, tmpDir, "git", "commit", "--allow-empty", "-m", "init")
+	runInWorktree(t, tmpDir, "git", "-c", "user.name=Test User", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "init")
 
 	argsJSON := `{"command":"git","args":["status"]}`
 	result, err := ts.Dispatch(context.Background(), "run_command", argsJSON)
