@@ -362,16 +362,18 @@ type Completer interface {
     Complete(ctx context.Context, entry registry.RegistryEntry, prompt string) (string, error)
 }
 
+func SupportsCompleter(harness registry.HarnessDriver) bool
 func CompleterForEntry(entry registry.RegistryEntry) (Completer, error)
 ```
 
 - **Implementors:** `*ollamaCompleter` (ollama-native; wraps `ollamaclient.Chat`), `*claudeCompleter` (`claude -p`; auth mirrors `NewClaudeCLIFromEntry`), `*antigravityCompleter` (`agy --print --model`; subscription/OAuth) (ADR 059).
-- **Consumers:** `internal/cli` task-110 wiring (closure adapts `CompleterForEntry` → `orchestrator/planner.Invoker`).
+- **Consumers:** `internal/cli` planner/answerer invoker wiring and `internal/runtime` completer-mode worker assembly (`CompleterExecutor`, tasks 110, 183, 192).
+- **Capability predicate (`SupportsCompleter`):** returns `true` for `HarnessOllamaNative`, `HarnessClaudeCLI`, and `HarnessAntigravityCLI`, and `false` for `HarnessCodexCLI`, `HarnessGeminiCLI`, and unknown drivers. `runtime.resolveExecutor` filters the catalog through `SupportsCompleter` in completer mode so both initial router selection and `newRouterEscalationHook` skip non-completer entries (task 192).
 - **Dispatch contract (`CompleterForEntry`):**
-  - `HarnessOllamaNative` → ollama-native completer; blank `Endpoint` or `ModelID` returns an error.
-  - `HarnessClaudeCLI` → `claudeCompleter` (runs `claude -p <prompt>`; ADR 059, task 178). Cloud entries resolve credentials via `src.ProviderToken()`; synthesized `claude-default` entries (`SecretRef == ""` and `Endpoint == ""`) resolve credentials via `src.ProviderToken()`, returning `ErrClaudeSecretNotFound` if absent; local entries (`SecretRef == ""` and `Endpoint != ""`) route through the translation proxy with placeholder auth without consulting the secret source.
-  - `HarnessAntigravityCLI` → `antigravityCompleter` (runs `agy --print <prompt> --model <model>`; ADR 059).
-  - `HarnessCodexCLI` / `HarnessGeminiCLI` (deprecated) / unknown harness → `nil, fmt.Errorf("harness %q … not yet supported: %w", ErrSingleShotUnsupported)` (fail-closed; never silently wrong: ADR 053 §2).
+  - `HarnessOllamaNative` -> ollama-native completer; blank `Endpoint` or `ModelID` returns an error.
+  - `HarnessClaudeCLI` -> `claudeCompleter` (runs `claude -p <prompt>`; ADR 059, task 178). Cloud entries resolve credentials via `src.ProviderToken()`; synthesized `claude-default` entries (`SecretRef == ""` and `Endpoint == ""`) resolve credentials via `src.ProviderToken()`, returning `ErrClaudeSecretNotFound` if absent; local entries (`SecretRef == ""` and `Endpoint != ""`) route through the translation proxy with placeholder auth without consulting the secret source.
+  - `HarnessAntigravityCLI` -> `antigravityCompleter` (runs `agy --print <prompt> --model <model>`; ADR 059).
+  - `HarnessCodexCLI` / `HarnessGeminiCLI` (deprecated) / unknown harness -> `nil, fmt.Errorf("harness %q ... not yet supported: %w", ErrSingleShotUnsupported)` (fail-closed; never silently wrong: ADR 053 §2).
 - **Request shape (ollama-native):** exactly one `{Role: "user", Content: prompt}` message, `Tools: nil`, `Stream: false`. No tool-call loop; a single `Chat` round-trip.
 - **Context threading:** the caller's `context.Context` is passed into `Chat`; a hung local model cannot wedge the caller.
 - **Error contract:** `Chatter` errors and context cancellation are propagated wrapped; the returned string is empty on any error path.
@@ -381,20 +383,17 @@ func CompleterForEntry(entry registry.RegistryEntry) (Completer, error)
 
 ```go
 type CompleterExecutor struct {
-	Completer  Completer
-	Entry      registry.RegistryEntry
-	Worktree   string
-	OutputFile string
+	// unexported fields
 }
 
-func NewCompleterExecutor(completer Completer, entry registry.RegistryEntry, worktree string, outputFile string) *CompleterExecutor
+func NewCompleterExecutor(entry registry.RegistryEntry, completer Completer, worktree string) *CompleterExecutor
 func (e *CompleterExecutor) Run(ctx context.Context, task supervisor.Task) (supervisor.Result, error)
 func (e *CompleterExecutor) Execute(ctx context.Context, task supervisor.Task) (string, error)
 ```
 
-- **Single-shot adapter:** adapts single-shot `Completer` instances into the `supervisor.Executor` interface (task 183).
-- **Execution behavior:** invokes `Completer.Complete(ctx, entry, task.Spec)`, writes the generated text to `OutputFile` (defaulting to `artifact/result.md` under `Worktree`), and returns `supervisor.Result{Branch: OutputFile, OK: true}`.
-- **Convenience alias:** `Execute(ctx, task)` provides a direct caller alias returning `(OutputFile, nil)` on success or propagating completer errors.
+- **Single-shot adapter:** adapts single-shot `Completer` instances into the `supervisor.Executor` interface (tasks 183, 192).
+- **Execution behavior:** validates `completer`, `worktree`, and `task.Spec` (fail-closed on nil/blank inputs), appends `task.PriorFailure` retry feedback onto `task.Spec` when `strings.TrimSpace(task.PriorFailure) != ""`, invokes `Completer.Complete(ctx, entry, prompt)`, rejects empty or whitespace-only outputs, writes `<worktree>/result.md` at mode `0600`, and returns `supervisor.Result{Branch: "artifact/result.md", OK: true}`.
+- **Convenience alias:** `Execute(ctx, task)` delegates to `Run(ctx, task)` and returns `(res.Branch, err)`.
 - **Supervisor isolation:** `internal/executor` imports `internal/supervisor` (for types); `internal/supervisor` never imports `internal/executor` (F-003 invariant).
 
 ### Executor Registry Interface
@@ -943,9 +942,11 @@ type Containment struct {
 ```
 
 - **v1 Planner concrete - `StructuredPlanner`** (ADR 046 §1 Option A, rule-based, no LLM, no `internal/executor` import). Structured-plan text format: each non-blank, non-`#` line is one sub-goal `"<recipe>: <spec>"`; any `"Additional information:"` trailer appended by `FoldGoalText` is detached before sub-goal line splitting (so folded bullet items never become extra sub-goals) and re-attached to every emitted `SubGoal.Task.Spec` (task 191). A line with no recognized recipe prefix, and a goal with no parseable sub-goal line (which collapses to a single sub-goal), resolve their recipe through the **skill registry** rather than the raw default (ADR 066, ADR 067, tasks 177 and 191): `skill.SelectForGoal(text, <registered skills>, DefaultRecipeName)` matches `Name`, `Keywords`, and `Description` case-insensitively on word/phrase boundaries (evaluating non-fallback skills ahead of `DefaultRecipeName`) and returns the selected `Manifest.RecipeName`. Built-in skills (`coding-agent`, `docs-fix`, `agent-builder-worker`, `general-task`) are registered at package init (`internal/orchestrator/skills.go`), each declaring natural-language `Keywords` and their respective `RecipeName`. Generic coding goals with no specialized skill keyword match resolve to `coding-agent`. An explicit `"<recipe>:"` prefix bypasses skill selection (the operator named a recipe directly). `Plan` errors only on a hard configuration fault (an unregistered fallback skill). The `StructuredPlanner.Skills` field injects a registry snapshot for testing; nil means the live package registry. `LLMPlanner` (ADR 046 §6) implements the same `Planner` / `ContextPlanner` seam, exports `KnownRecipes map[string]bool`, renders available recipe names in deterministic sorted order in its prompt (task 191), and requires model-named recipes explicitly (fail-closed).
-- **`general-task` recipe seams (task 183):**
-  - `OutputArtifactGate`: implements `supervisor.Gate` and `gate.Blocker`. Asserts that the configured output artifact file exists and has size greater than zero.
-  - `ArtifactResultSink`: implements `supervisor.ResultSink`. Records successful artifact completion locally without git remote pushes.
+- **`general-task` recipe seams (tasks 183, 192):**
+  - `OutputArtifactGate`: implements `supervisor.Gate` and `gate.Blocker`. Verifies that `<worktree>/result.md` exists, is a regular file, and contains non-empty trimmed text.
+  - `ArtifactResultSink`: implements `supervisor.ResultSink`. Validates `<worktree>/result.md` is non-empty, atomically writes `OutputFile` (`AGENT_BUILDER_OUTPUT_FILE`) at mode `0600` when configured (returning `supervisor.PublishResult{Branch: req.Branch, PRURL: outFile, PRID: string(data)}`), and always preserves the verified artifact text in `PublishResult.PRID` even when `OutputFile` is unset so `runtime.Run` (`stdout`) and `newTransportDispatch` (`Reporter`) surface it before temporary worktree removal.
+  - `TaskRoot` markdown goal source: when `GoalSpec` (`AGENT_BUILDER_GOAL_SPEC`) is unset and `TaskRoot` is configured, wraps `tasksource.NewMarkdownSource(taskRoot)` so `Next()` confines the relative task path under `TaskRoot`, reads the markdown file body, rejects empty files, and populates `Task.Spec` with the trimmed markdown contents.
+  - Built-in registration: importing `internal/runtime` registers all four built-in recipes (`coding-agent`, `docs-fix`, `agent-builder-worker`, `general-task`).
 - **Approval gate (ADR 046 §4):** `Handle` issues `policy.Decide` with action
   `"spawn-plan"` (distinct from the worker `"run-task"`). `allow` → dispatch
   immediately; `deny` → report + stop; `require_approval` → **pause**: report the

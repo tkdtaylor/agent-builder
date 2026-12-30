@@ -23,6 +23,9 @@ import (
 	"github.com/tkdtaylor/agent-builder/internal/policy"
 	branchpub "github.com/tkdtaylor/agent-builder/internal/publisher"
 	"github.com/tkdtaylor/agent-builder/internal/recipe"
+	_ "github.com/tkdtaylor/agent-builder/internal/recipe/agentbuilderworker"
+	_ "github.com/tkdtaylor/agent-builder/internal/recipe/docsfix"
+	_ "github.com/tkdtaylor/agent-builder/internal/recipe/generaltask"
 	"github.com/tkdtaylor/agent-builder/internal/registry"
 	"github.com/tkdtaylor/agent-builder/internal/router"
 	"github.com/tkdtaylor/agent-builder/internal/sandbox"
@@ -218,19 +221,28 @@ func RunFromEnv(ctx context.Context, stdout io.Writer) error {
 // Token retrieval is delegated to a getenv-backed SecretSource so that the
 // token read-sites are abstracted behind the secrets.SecretSource seam (task 065).
 // Vault token brokering (task 066) is opt-in at Run time via AGENT_BUILDER_VAULT_BIN;
-// it does not change config parsing — the git/GitHub tokens are still read here and
+// it does not change config parsing - the git/GitHub tokens are still read here and
 // handed to vault inside Run when vault is enabled.
 func ConfigFromEnv(getenv func(string) string) (Config, error) {
-	return configFromEnvWithSource(getenv, getenvSecretSource(getenv))
+	return configFromEnvWithSource(getenv, getenvSecretSource(getenv), false)
+}
+
+// BaseConfigFromEnv reads the shared runtime configuration for control-plane
+// startup (orchestrate and daemon). It validates deprecated srt, provider
+// credentials, RunTimeout, MaxAttempts, and optional egress allowlist files at
+// startup while allowing coding-only TaskRoot, Worktree, and PublishRemote to
+// remain unset until individual workers are dispatched via Run (task 192).
+func BaseConfigFromEnv(getenv func(string) string) (Config, error) {
+	return configFromEnvWithSource(getenv, getenvSecretSource(getenv), true)
 }
 
 // configFromEnvWithSource is the internal implementation shared by
-// ConfigFromEnv and future vault-aware constructors.
-func configFromEnvWithSource(getenv func(string) string, src secrets.SecretSource) (Config, error) {
+// ConfigFromEnv and BaseConfigFromEnv.
+func configFromEnvWithSource(getenv func(string) string, src secrets.SecretSource, allowRepoLess bool) (Config, error) {
 	// The rented srt selector was removed by ADR 021. A stale non-empty value
 	// must fail loudly rather than be silently ignored (decision 2).
 	if strings.TrimSpace(getenv(EnvSandboxRuntime)) != "" {
-		return Config{}, fmt.Errorf("run config: %s was removed by the Podman containment swap (ADR 021); unset it — containment now runs through %s", EnvSandboxRuntime, defaultExecBoxLauncher)
+		return Config{}, fmt.Errorf("run config: %s was removed by the Podman containment swap (ADR 021); unset it - containment now runs through %s", EnvSandboxRuntime, defaultExecBoxLauncher)
 	}
 
 	authToken, oauthToken := src.ProviderToken()
@@ -290,22 +302,21 @@ func configFromEnvWithSource(getenv func(string) string, src secrets.SecretSourc
 		config.GitHubCLI = "gh"
 	}
 
-	isCompleter := false
-	if r, err := recipe.SelectRecipe(config.RecipeName); err == nil && r.BlockWiring != nil && r.BlockWiring["executor_mode"] == "completer" {
-		isCompleter = true
-	}
+	isCompleter := isCompleterRecipe(config.RecipeName)
 
-	if !isCompleter && config.TaskRoot == "" {
-		return Config{}, missingConfig(EnvTaskRoot)
-	}
-	if !isCompleter && config.Worktree == "" {
-		return Config{}, missingConfig(EnvWorktree)
+	if !allowRepoLess {
+		if !isCompleter && config.TaskRoot == "" {
+			return Config{}, missingConfig(EnvTaskRoot)
+		}
+		if !isCompleter && config.Worktree == "" {
+			return Config{}, missingConfig(EnvWorktree)
+		}
 	}
 
 	if err := resolveAndValidateCredentials(getenv, src, &config, isCompleter); err != nil {
 		return Config{}, err
 	}
-	if config.PublishRemote == "" {
+	if !allowRepoLess && config.PublishRemote == "" {
 		if isCompleter {
 			config.PublishRemote = "artifact://local"
 		} else {
@@ -474,7 +485,10 @@ func (a *publisherAdapter) Publish(ctx context.Context, req supervisor.PublishRe
 // for use in the retryingInBoxLoop, which predates the seam abstraction and still uses
 // the branchpub.Publisher interface directly.
 type resultSinkAdapter struct {
-	sink supervisor.ResultSink
+	sink       supervisor.ResultSink
+	mu         sync.Mutex
+	lastResult supervisor.PublishResult
+	hasResult  bool
 }
 
 func (a *resultSinkAdapter) Publish(ctx context.Context, req branchpub.Request) (branchpub.Result, error) {
@@ -490,12 +504,37 @@ func (a *resultSinkAdapter) Publish(ctx context.Context, req branchpub.Request) 
 	if err != nil {
 		return branchpub.Result{}, err
 	}
+	a.mu.Lock()
+	a.lastResult = seamRes
+	a.hasResult = true
+	a.mu.Unlock()
 	// Translate supervisor.PublishResult to branchpub.Result.
 	return branchpub.Result{
 		Branch: seamRes.Branch,
 		PRURL:  seamRes.PRURL,
 		PRID:   seamRes.PRID,
 	}, nil
+}
+
+func (a *resultSinkAdapter) lastPublishResult() (supervisor.PublishResult, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.lastResult, a.hasResult
+}
+
+func isCompleterRecipe(recipeName string) bool {
+	r, err := recipe.SelectRecipe(recipeName)
+	return err == nil && r.BlockWiring != nil && r.BlockWiring["executor_mode"] == "completer"
+}
+
+func filterCompleterCatalog(raw *registry.Catalog) *registry.Catalog {
+	filtered := registry.NewCatalog()
+	for _, entry := range raw.ListEntries() {
+		if executor.SupportsCompleter(entry.Harness) {
+			filtered.RegisterEntry(entry)
+		}
+	}
+	return filtered
 }
 
 // newProductionGateFactory wraps newProductionGate to match the GateFactory signature.
@@ -527,7 +566,7 @@ var buildCatalog = func(config Config) (*registry.Catalog, error) {
 	if len(entries) == 0 {
 		// No registry entries configured: synthesize the default Claude entry so
 		// the coding-agent recipe still routes to Claude (zero-drift with the
-		// task-077 stub). The runtime builds the concrete executor from Config —
+		// task-077 stub). The runtime builds the concrete executor from Config -
 		// the entry only carries the routing attributes the router selects on.
 		catalog.RegisterEntry(defaultClaudeEntry(config))
 		return catalog, nil
@@ -555,15 +594,15 @@ func defaultClaudeEntry(_ Config) registry.RegistryEntry {
 // dispatchRecordingExecutor wraps a concrete supervisor.Executor so every call
 // to Run records exactly one Router.RecordDispatch(entryID) call for the entry
 // that built it, unconditionally of the attempt's outcome (task 161, the
-// AVAILABILITY axis's proactive half — distinct from task 160's quality-axis
+// AVAILABILITY axis's proactive half - distinct from task 160's quality-axis
 // OnGateFailure escalation). RecordDispatch is called BEFORE delegating to the
 // wrapped executor so it fires even when the underlying Run itself errors.
 //
 // It is constructed once per concrete executor build (resolveExecutor's initial
 // Select and newRouterEscalationHook's re-Select on gate failure) and then reused
 // unchanged across every RetryingLoop attempt that dispatches to that same
-// executor — including the graceful-degradation branch where the hook returns
-// the CurrentExecutor unmodified — so RecordDispatch fires exactly once per
+// executor - including the graceful-degradation branch where the hook returns
+// the CurrentExecutor unmodified - so RecordDispatch fires exactly once per
 // attempt, never zero and never more than once.
 type dispatchRecordingExecutor struct {
 	router  *router.Router
@@ -585,35 +624,16 @@ func recordDispatchWrap(r *router.Router, entryID string, exec supervisor.Execut
 
 // resolveExecutor resolves a recipe's RoutingSpec to a concrete
 // supervisor.Executor via the real registry+router (ADR 043). It builds the
-// catalog (buildCatalog), constructs a Router over it, and asks the router to
-// Select the cheapest eligible entry at sufficient capability. The selected
-// entry's harness determines which concrete executor is constructed.
-//
-// It RETAINS and returns the *router.Router it constructs (task 160) so the
-// caller can drive gate-failure escalation across retry attempts through the
-// SAME router instance whose escalation set (router.escalated) is scoped to this
-// one dispatch. Before task 160 the router was discarded after the initial
-// Select, so a gate-failing attempt could never climb the capability ladder.
-//
-// The returned executor is wrapped in a dispatchRecordingExecutor (task 161) so
-// every attempt that dispatches through it records exactly one
-// Router.RecordDispatch(entryID) call for the entry actually used.
-//
-// It returns ErrNoEligibleExecutor (wrapped, descriptive) when no entry
-// qualifies, so runtime.Run can fail before any sandbox creation.
-//
-// When config.RouterStatePath is set (task 162), it calls router.LoadState(path)
-// immediately after constructing the router and BEFORE the first Select, so a
-// budgeted entry's accumulated Usage/Availability state (persisted by a previous
-// process invocation's Run via SaveState) is observed on the very first
-// selection. A missing file (first run — nothing persisted yet) is tolerated,
-// not a fail-fast error; any other LoadState error (a corrupted/malformed file)
-// IS a fail-fast error here, before any sandbox creation, matching LoadState's
-// own contract of never silently resetting to fresh state on corruption.
+// catalog (buildCatalog), filters to completer-capable entries when the active
+// recipe runs in completer mode (task 192), constructs a Router over it, and asks
+// the router to Select the cheapest eligible entry at sufficient capability.
 func resolveExecutor(spec recipe.RoutingSpec, config Config) (supervisor.Executor, registry.RegistryEntry, *router.Router, error) {
 	catalog, err := buildCatalog(config)
 	if err != nil {
 		return nil, registry.RegistryEntry{}, nil, err
+	}
+	if isCompleterRecipe(config.RecipeName) {
+		catalog = filterCompleterCatalog(catalog)
 	}
 
 	r := router.New(catalog)
@@ -1165,14 +1185,16 @@ func Run(ctx context.Context, config Config, stdout io.Writer) error {
 	// policy Tier, and Vault RunWiring (task 187).
 	boundRunner.bind(runner, limits, tierOverride, wiring)
 
+	skipContainerProbe := isCompleterMode && config.ExecSandboxBin == "" && (config.ExecBoxLauncher == "" || config.ExecBoxLauncher == defaultExecBoxLauncher)
 	box := sandboxBox{
-		runner:   runner,
-		worktree: config.Worktree,
-		launcher: config.ExecBoxLauncher,
-		backend:  backendLabel,
-		wiring:   wiring,
-		tier:     tierOverride,
-		limits:   limits,
+		runner:    runner,
+		worktree:  config.Worktree,
+		launcher:  config.ExecBoxLauncher,
+		backend:   backendLabel,
+		wiring:    wiring,
+		tier:      tierOverride,
+		limits:    limits,
+		skipProbe: skipContainerProbe,
 	}
 	// Adapt the supervisor.ResultSink to the branchpub.Publisher interface for the loop.
 	publisher := &resultSinkAdapter{sink: resultSink}
@@ -1233,6 +1255,16 @@ func Run(ctx context.Context, config Config, stdout io.Writer) error {
 		return runErr
 	}
 	_, _ = fmt.Fprintf(stdout, "run completed: task %s\n", task.ID)
+	if isCompleterMode {
+		if pubRes, ok := publisher.lastPublishResult(); ok {
+			if pubRes.PRURL != "" {
+				_, _ = fmt.Fprintf(stdout, "artifact output: %s\n", pubRes.PRURL)
+			}
+			if trimmed := strings.TrimSpace(pubRes.PRID); trimmed != "" {
+				_, _ = fmt.Fprintf(stdout, "%s\n", trimmed)
+			}
+		}
+	}
 	return nil
 }
 
@@ -1607,9 +1639,22 @@ func requireWritable(path string) error {
 }
 
 func validatePaths(config Config) error {
-	r, err := recipe.SelectRecipe(config.RecipeName)
-	isCompleter := err == nil && r.BlockWiring != nil && r.BlockWiring["executor_mode"] == "completer"
-	if !isCompleter || config.TaskRoot != "" {
+	isCompleter := isCompleterRecipe(config.RecipeName)
+	if !isCompleter {
+		if strings.TrimSpace(config.Worktree) == "" {
+			if config.DispatchedTask == nil || strings.TrimSpace(config.TaskRoot) == "" {
+				return fmt.Errorf("run config: missing %s (and %s) for recipe %q", EnvWorktree, EnvTaskRoot, config.RecipeName)
+			}
+			return missingConfig(EnvWorktree)
+		}
+		if config.DispatchedTask == nil && strings.TrimSpace(config.TaskRoot) == "" {
+			return missingConfig(EnvTaskRoot)
+		}
+		if config.RecipeName == "coding-agent" && strings.TrimSpace(config.PublishRemote) == "" {
+			return missingConfig(EnvPublishRemote)
+		}
+	}
+	if (!isCompleter && config.DispatchedTask == nil) || strings.TrimSpace(config.TaskRoot) != "" {
 		if err := requireDir(EnvTaskRoot, config.TaskRoot); err != nil {
 			return err
 		}
@@ -1678,16 +1723,24 @@ func (s *envFuncSecretSource) NamedProviderToken(ref string) (string, error) {
 }
 
 type sandboxBox struct {
-	runner   sandbox.Runner
-	worktree string
-	launcher string
-	backend  string
-	wiring   sandbox.RunWiring
-	tier     string // exec-sandbox tier; "" => backend default (set by policy tier_select)
-	limits   sandbox.Limits
+	runner    sandbox.Runner
+	worktree  string
+	launcher  string
+	backend   string
+	wiring    sandbox.RunWiring
+	tier      string // exec-sandbox tier; "" => backend default (set by policy tier_select)
+	limits    sandbox.Limits
+	skipProbe bool
 }
 
 func (b sandboxBox) Create(task supervisor.Task) (supervisor.BoxHandle, error) {
+	if b.skipProbe {
+		return supervisor.BoxHandle{
+			ID:       "sandbox-" + strings.TrimSpace(task.ID),
+			Worktree: b.worktree,
+			Backend:  "completer",
+		}, nil
+	}
 	if b.runner == nil {
 		return supervisor.BoxHandle{}, fmt.Errorf("run config: missing sandbox runner")
 	}

@@ -46,7 +46,12 @@ func (e *CompleterExecutor) Run(ctx context.Context, task supervisor.Task) (supe
 		return supervisor.Result{}, errors.New("completer executor: blank worktree")
 	}
 
-	out, err := e.completer.Complete(ctx, e.entry, task.Spec)
+	prompt := task.Spec
+	if prior := strings.TrimSpace(task.PriorFailure); prior != "" {
+		prompt += fmt.Sprintf("\n\nYour previous attempt failed the verification gate.\n\n%s\n", prior)
+	}
+
+	out, err := e.completer.Complete(ctx, e.entry, prompt)
 	if err != nil {
 		return supervisor.Result{}, fmt.Errorf("completer executor: complete: %w", err)
 	}

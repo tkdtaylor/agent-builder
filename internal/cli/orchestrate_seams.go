@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"fmt"
@@ -213,7 +214,11 @@ func newTransportDispatch(signingKey ed25519.PrivateKey, workItemCache, resultCa
 		// Transport accepted the work-item - run the worker inside an isolated
 		// per-sub-goal worktree (or dedicated temp directory for completer recipes)
 		// and pass a non-sealing view of the shared fleet audit sink.
-		var subApprovalRequested bool
+		var (
+			subApprovalRequested bool
+			capturedArtifact     string
+			capturedOutputPath   string
+		)
 		runErr := func() error {
 			subWorktree, cleanupWorktree, wtErr := prepareSubGoalWorktree(ctx, sub, base)
 			if wtErr != nil {
@@ -236,7 +241,31 @@ func newTransportDispatch(signingKey ed25519.PrivateKey, workItemCache, resultCa
 					origOnRequireApproval(t, reason)
 				}
 			}
-			return runWorker(ctx, cfg, io.Discard)
+			var workerStdout bytes.Buffer
+			err := runWorker(ctx, cfg, &workerStdout)
+			if err == nil && !subApprovalRequested {
+				if r, rerr := recipe.SelectRecipe(sub.RecipeName); rerr == nil && r.BlockWiring != nil && r.BlockWiring["executor_mode"] == "completer" {
+					outPath := strings.TrimSpace(cfg.OutputFile)
+					if outPath == "" {
+						outPath = strings.TrimSpace(os.Getenv(runtimewiring.EnvOutputFile))
+					}
+					capturedOutputPath = outPath
+					if subWorktree != "" {
+						if data, readErr := os.ReadFile(filepath.Join(subWorktree, "result.md")); readErr == nil {
+							capturedArtifact = strings.TrimSpace(string(data))
+						}
+					}
+					if capturedArtifact == "" && outPath != "" {
+						if data, readErr := os.ReadFile(outPath); readErr == nil {
+							capturedArtifact = strings.TrimSpace(string(data))
+						}
+					}
+					if capturedArtifact == "" {
+						capturedArtifact = extractWorkerArtifactStdout(workerStdout.String())
+					}
+				}
+			}
+			return err
 		}()
 
 		// Seal+sign the worker's REAL result (ADR 055 seam 3, task 120): OK only
@@ -261,7 +290,14 @@ func newTransportDispatch(signingKey ed25519.PrivateKey, workItemCache, resultCa
 		if reporter != nil && !subApprovalRequested {
 			var reportText string
 			if runErr == nil {
-				reportText = fmt.Sprintf("worker completed sub-goal %q", sub.Task.ID)
+				switch {
+				case capturedOutputPath != "" && capturedArtifact != "":
+					reportText = fmt.Sprintf("worker completed sub-goal %q (output: %s)\n%s", sub.Task.ID, capturedOutputPath, capturedArtifact)
+				case capturedArtifact != "":
+					reportText = fmt.Sprintf("worker completed sub-goal %q\n%s", sub.Task.ID, capturedArtifact)
+				default:
+					reportText = fmt.Sprintf("worker completed sub-goal %q", sub.Task.ID)
+				}
 			} else {
 				reportText = fmt.Sprintf("worker failed sub-goal %q: %v", sub.Task.ID, runErr)
 			}
@@ -271,6 +307,18 @@ func newTransportDispatch(signingKey ed25519.PrivateKey, workItemCache, resultCa
 		return runErr
 	})
 	return dispatch, nil
+}
+
+func extractWorkerArtifactStdout(raw string) string {
+	var kept []string
+	for _, line := range strings.Split(raw, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "run completed: task ") || strings.HasPrefix(trimmed, "artifact output: ") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.TrimSpace(strings.Join(kept, "\n"))
 }
 
 // logReporter is the fallback outbound Reporter: it writes the rendered text to the
