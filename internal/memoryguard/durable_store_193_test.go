@@ -319,4 +319,38 @@ func TestTC193_03_DurableStoreConcurrencyRedactionAndDeleteRetry(t *testing.T) {
 			t.Fatalf("TC-193-03: Get(plan-1) after server eviction = (%q, %v, %v), want (\"\", false, ErrReadGateDenied)", leaked, ok, err)
 		}
 	})
+
+	t.Run("overwrite_and_shared_client_delete_no_residue_real_binary", func(t *testing.T) {
+		const realBin = "/home/kevin/Code/Public/memory-guard/memory-guard"
+		if _, err := os.Stat(realBin); err != nil {
+			t.Skipf("real memory-guard binary not present at %s: %v", realBin, err)
+		}
+
+		dataDir := t.TempDir()
+		client := memoryguard.NewClientWithStoreDir(realBin, dataDir)
+		defer func() { _ = client.Close() }()
+
+		store1, err := memoryguard.NewDurableStore[string](client, "worker-1", dataDir)
+		if err != nil {
+			t.Fatalf("NewDurableStore worker-1: %v", err)
+		}
+		if err := store1.Put("shared-key", "alpha release plan"); err != nil {
+			t.Fatalf("first Put: %v", err)
+		}
+		if err := store1.Put("shared-key", "alpha release plan"); err != nil {
+			t.Fatalf("overwrite Put with identical payload: %v", err)
+		}
+
+		store2, err := memoryguard.NewDurableStore[string](client, "worker-2", dataDir)
+		if err != nil {
+			t.Fatalf("NewDurableStore worker-2: %v", err)
+		}
+		if _, ok, rerr := store2.Get("shared-key"); ok || !errors.Is(rerr, memoryguard.ErrReadGateDenied) {
+			t.Fatalf("worker-2 Get = (ok=%v, err=%v), want ErrReadGateDenied", ok, rerr)
+		}
+
+		if err := store1.Delete("shared-key"); err != nil {
+			t.Fatalf("TC-193-03: store1.Delete after overwrite and shared-client read failed with false residue: %v", err)
+		}
+	})
 }

@@ -128,6 +128,40 @@ type daemonHandle struct {
 	exited    atomic.Bool
 	ephemeral bool
 	gen       uint64
+
+	tokMu      sync.Mutex
+	liveTokens map[string]string
+}
+
+func (h *daemonHandle) lookupToken(token string) (string, bool) {
+	if h == nil || token == "" {
+		return "", false
+	}
+	h.tokMu.Lock()
+	defer h.tokMu.Unlock()
+	sid, ok := h.liveTokens[token]
+	return sid, ok
+}
+
+func (h *daemonHandle) recordToken(token, storedID string) {
+	if h == nil || token == "" || storedID == "" {
+		return
+	}
+	h.tokMu.Lock()
+	defer h.tokMu.Unlock()
+	if h.liveTokens == nil {
+		h.liveTokens = make(map[string]string)
+	}
+	h.liveTokens[token] = storedID
+}
+
+func (h *daemonHandle) forgetToken(token string) {
+	if h == nil || token == "" {
+		return
+	}
+	h.tokMu.Lock()
+	defer h.tokMu.Unlock()
+	delete(h.liveTokens, token)
 }
 
 type cachedStoreFlag struct {
@@ -630,28 +664,54 @@ func (c *Client) WithSocketTimeout(d time.Duration) *Client {
 	return c
 }
 
-func (c *Client) daemonSyncState() (managed bool, ephemeral bool, gen uint64, err error) {
+func (c *Client) currentManagedDaemon() (*daemonHandle, error) {
 	if c == nil {
-		return false, false, 0, nil
+		return nil, nil
 	}
 	rr, ok := c.runner.(*realRunner)
 	if !ok {
-		return false, false, 0, nil
+		return nil, nil
 	}
 	if strings.HasSuffix(c.binPath, ".sock") {
-		return false, false, 0, nil
+		return nil, nil
 	}
 	if fi, serr := os.Stat(c.binPath); serr == nil && (fi.Mode()&os.ModeSocket != 0) {
-		return false, false, 0, nil
+		return nil, nil
 	}
 	if filepath.Base(c.binPath) != "memory-guard" && !rr.hasManagedDaemon() {
-		return false, false, 0, nil
+		return nil, nil
 	}
 	_, h, err := rr.ensureDaemon(c.binPath)
 	if err != nil {
-		return false, false, 0, err
+		return nil, err
 	}
-	return true, h.ephemeral, h.gen, nil
+	return h, nil
+}
+
+func (c *Client) peekManagedDaemon() *daemonHandle {
+	if c == nil {
+		return nil
+	}
+	rr, ok := c.runner.(*realRunner)
+	if !ok {
+		return nil
+	}
+	rr.mu.Lock()
+	defer rr.mu.Unlock()
+	return rr.daemon
+}
+
+func (c *Client) retireSuperseded(prevToken, prevStoredID string) {
+	if c == nil || prevStoredID == "" {
+		return
+	}
+	if _, ok := c.runner.(*realRunner); !ok {
+		return
+	}
+	if h := c.peekManagedDaemon(); h != nil {
+		h.forgetToken(prevToken)
+	}
+	_ = c.VerifyDelete(prevStoredID)
 }
 
 // Close releases any daemon processes or resources held by the client runner.

@@ -238,18 +238,20 @@ func newReadToken(key string) (string, error) {
 
 // syncEphemeralDaemonLocked re-registers replayed entries only when talking to a
 // managed memory-guard serve binary that lacks persistent storage flags and wrote
-// no files to its persistent directory. Persistent daemons and stubs are untouched.
+// no files to its persistent directory. Entries whose ReadToken is already live in
+// the current daemon handle (e.g. written by another DurableStore sharing Client)
+// are linked in place without calling ValidateWrite a second time.
 func (s *DurableStore[P]) syncEphemeralDaemonLocked() error {
 	if s.client == nil || len(s.index) == 0 {
 		return nil
 	}
-	managed, ephemeral, gen, err := s.client.daemonSyncState()
+	h, err := s.client.currentManagedDaemon()
 	if err != nil {
 		return err
 	}
-	if !managed || !ephemeral || s.syncedDaemonGen == gen {
-		if managed {
-			s.syncedDaemonGen = gen
+	if h == nil || !h.ephemeral || s.syncedDaemonGen == h.gen {
+		if h != nil {
+			s.syncedDaemonGen = h.gen
 		}
 		return nil
 	}
@@ -262,6 +264,15 @@ func (s *DurableStore[P]) syncEphemeralDaemonLocked() error {
 
 	for _, k := range keys {
 		entry := s.index[k]
+		if entry.ReadToken != "" {
+			if liveSID, ok := h.lookupToken(entry.ReadToken); ok {
+				if entry.StoredID != liveSID {
+					entry.StoredID = liveSID
+					s.index[k] = entry
+				}
+				continue
+			}
+		}
 		entryJSON, merr := json.Marshal(entry.Value)
 		if merr != nil {
 			return fmt.Errorf("memoryguard durable: marshal entry %q for daemon sync: %w", k, merr)
@@ -282,12 +293,13 @@ func (s *DurableStore[P]) syncEphemeralDaemonLocked() error {
 		if werr != nil {
 			return werr
 		}
+		h.recordToken(token, newSID)
 		entry.StoredID = newSID
 		entry.ReadToken = token
 		entry.Identity = writerID
 		s.index[k] = entry
 	}
-	s.syncedDaemonGen = gen
+	s.syncedDaemonGen = h.gen
 	return nil
 }
 
@@ -312,12 +324,20 @@ func (s *DurableStore[P]) Put(key string, value P) error {
 		return fmt.Errorf("memoryguard durable: write-gate for key %q: %w", key, err)
 	}
 
+	prev, existed := s.index[key]
+
 	storedID, err := s.client.ValidateWrite(readToken+"\n"+string(entryJSON), s.identity)
 	if err != nil {
 		return fmt.Errorf("memoryguard durable: write-gate for key %q: %w", key, err)
 	}
-	if managed, _, gen, derr := s.client.daemonSyncState(); derr == nil && managed && s.syncedDaemonGen == 0 {
-		s.syncedDaemonGen = gen
+	if h := s.client.peekManagedDaemon(); h != nil {
+		h.recordToken(readToken, storedID)
+		if s.syncedDaemonGen == 0 {
+			s.syncedDaemonGen = h.gen
+		}
+	}
+	if existed && prev.StoredID != "" && prev.StoredID != storedID {
+		s.client.retireSuperseded(prev.ReadToken, prev.StoredID)
 	}
 
 	line := durableLine[P]{
@@ -445,6 +465,9 @@ func (s *DurableStore[P]) Delete(key string) error {
 	verifyErr := s.client.VerifyDelete(entry.StoredID)
 	if verifyErr != nil && !errors.Is(verifyErr, ErrTamperDetected) {
 		return fmt.Errorf("memoryguard durable: delete-verify for key %q: %w", key, verifyErr)
+	}
+	if h := s.client.peekManagedDaemon(); h != nil {
+		h.forgetToken(entry.ReadToken)
 	}
 
 	if aerr := s.appendLine(durableLine[P]{Key: key, Deleted: true}); aerr != nil {
